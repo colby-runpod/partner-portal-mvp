@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { canRegisterDeals } from "@/lib/access";
 import { requirePartner } from "@/lib/auth";
-import { getPartner, listDeals, listTasks } from "@/lib/domain";
-import { daysUntil, formatDate, money, reviewUrgency } from "@/lib/format";
+import { getPartner, listDeals, listPartnerUpdates, listTasks } from "@/lib/domain";
+import { daysUntil, formatDate, formatWhen, money } from "@/lib/format";
 import { Badge } from "@/components/ui";
 
 export const metadata = { title: "Home" };
@@ -20,9 +21,10 @@ export default async function PortalHome() {
     const days = daysUntil(deal.protectionExpiresAt);
     return deal.status === "approved" && days !== null && days >= 0 && days <= 30;
   });
-  const urgency = reviewUrgency(partner.agreementReviewOn);
   const openTasks = required.filter((task) => !task.completedAt);
+  const updates = listPartnerUpdates(partner.id);
   const waiting = openDeals.filter((deal) => deal.status === "in_review");
+  const canRegister = canRegisterDeals(user.role);
   const step = partner.status === "suspended" || partner.status === "offboarded"
     ? {
         title: "This organization is paused",
@@ -45,12 +47,19 @@ export default async function PortalHome() {
             action: "Open the deal",
           }
         : deals.length === 0
-          ? {
-              title: "Register your first customer",
-              body: "Protection starts only after Partnerships approves the customer domain.",
-              href: "/portal/deals/new",
-              action: "Register a deal",
-            }
+          ? canRegister
+            ? {
+                title: "Register your first customer",
+                body: "Protection starts only after Partnerships approves the customer domain.",
+                href: "/portal/deals/new",
+                action: "Register a deal",
+              }
+            : {
+                title: "Deals your team registers show up here",
+                body: "A company admin or member submits the customer. You can follow the review from Deals.",
+                href: "/portal/deals",
+                action: "View deals",
+              }
           : waiting[0]
             ? {
                 title: `${waiting[0].customerName} is in review`,
@@ -58,42 +67,24 @@ export default async function PortalHome() {
                 href: `/portal/deals/${waiting[0].id}`,
                 action: "View registration",
               }
-            : {
-                title: "You're clear to register another customer",
-                body: "Open deals are protected or closed. A new registration starts another review.",
-                href: "/portal/deals/new",
-                action: "Register a deal",
-              };
-  const notices = [
-    ...expiring.map((deal) => ({
-      key: deal.id,
-      href: `/portal/deals/${deal.id}`,
-      title: deal.customerName,
-      meta: `Protection ends in ${daysUntil(deal.protectionExpiresAt)} days`,
-    })),
-    ...(urgency === "soon" || urgency === "overdue"
-      ? [{
-          key: "agreement",
-          href: "/portal/company",
-          title: "Agreement review",
-          meta: formatDate(partner.agreementReviewOn),
-        }]
-      : []),
-    ...(openTasks.length
-      ? [{
-          key: "tasks",
-          href: "/portal/onboarding",
-          title: "Onboarding",
-          meta: `${openTasks.length} required step${openTasks.length === 1 ? "" : "s"} open`,
-        }]
-      : []),
-  ];
-
+            : canRegister
+              ? {
+                  title: "You're clear to register another customer",
+                  body: "Open deals are protected or closed. A new registration starts another review.",
+                  href: "/portal/deals/new",
+                  action: "Register a deal",
+                }
+              : {
+                  title: "Your team can register another customer",
+                  body: "Open deals are protected or closed. A company admin or member starts the next review.",
+                  href: "/portal/deals",
+                  action: "View deals",
+                };
   return (
     <>
       <div className="welcome-row">
         <h1>Welcome, {user.name.split(" ")[0]}!</h1>
-        <Link className="button" href="/portal/deals/new">New deal</Link>
+        {canRegister ? <Link className="button" href="/portal/deals/new">New deal</Link> : null}
       </div>
       <section className="promo">
         <div>
@@ -175,16 +166,17 @@ export default async function PortalHome() {
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Needs attention</h2>
-              <p>Windows and reviews that are close.</p>
+              <h2>Updates</h2>
+              <p>Decisions, shared notes, and revenue for this organization.</p>
             </div>
+            <Link className="view-all" href="/portal/company">View all</Link>
           </div>
-          {notices.length === 0 ? <p className="empty">Nothing is close. You can register another customer.</p> : null}
-          {notices.map((notice) => (
-            <Link className="item" key={notice.key} href={notice.href}>
+          {updates.length === 0 ? <p className="empty">Nothing has changed yet. Partnerships posts a decision here.</p> : null}
+          {updates.map((update) => (
+            <Link className="item" key={update.id} href={update.href}>
               <span className="item-copy">
-                <span className="item-title">{notice.title}</span>
-                <span className="item-meta">{notice.meta}</span>
+                <span className="item-title">{update.title}</span>
+                <span className="item-meta">{update.detail}{update.detail ? " · " : ""}{formatWhen(update.createdAt)}</span>
               </span>
             </Link>
           ))}

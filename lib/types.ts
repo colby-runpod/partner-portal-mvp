@@ -1,3 +1,5 @@
+import type { Role } from "./access";
+
 export const STAGES = [
   "applied",
   "qualified",
@@ -19,7 +21,7 @@ export const MOTIONS = [
   "si",
   "technology",
 ] as const;
-export const PARTNER_TYPES = ["referral", "reseller", "si", "technology"] as const;
+export const PARTNER_TYPES = ["referral", "reseller", "si", "technology", "strategic_alliance", "model", "cloud"] as const;
 export const ATTRIBUTIONS = ["sourced", "influenced"] as const;
 export const PRODUCT_INTERESTS = ["gpu_cloud", "serverless", "instant_clusters", "storage", "unsure"] as const;
 export const RELATIONSHIPS = ["new_introduction", "existing_customer_of_partner", "active_opportunity"] as const;
@@ -35,7 +37,7 @@ export type PartnerType = (typeof PARTNER_TYPES)[number];
 export type Attribution = (typeof ATTRIBUTIONS)[number];
 export type ProductInterest = (typeof PRODUCT_INTERESTS)[number];
 export type Relationship = (typeof RELATIONSHIPS)[number];
-export type Role = "admin" | "partner";
+export type { Role };
 
 export const TIER_RANK: Record<Tier, number> = {
   registered: 1,
@@ -116,6 +118,25 @@ export type Application = {
   submittedAt: string | null;
   decidedAt: string | null;
   createdAt: string;
+  referenceCode: string;
+};
+
+export type ApplicationReceipt = {
+  companyName: string;
+  status: string;
+  reason: string | null;
+  referenceCode: string;
+  submittedAt: string | null;
+  decidedAt: string | null;
+};
+
+export type PartnerUpdate = {
+  id: string;
+  title: string;
+  detail: string;
+  href: string;
+  createdAt: string;
+  tone: "good" | "warn" | "bad" | "info";
 };
 
 export type Deal = {
@@ -203,6 +224,9 @@ export type OnboardingTask = {
   required: boolean;
   sortOrder: number;
   completedAt: string | null;
+  stepKey: string | null;
+  section: string;
+  detail: string;
 };
 
 export type AuditEvent = {
@@ -220,6 +244,17 @@ export type ProgramSettings = {
   referralRateBps: number;
   protectionDays: number;
   payoutsEnabled: boolean;
+};
+
+export type TypeRule = {
+  typeId: string;
+  title: string;
+  body: string;
+  rateKind: "referral" | "revenue_share" | "none";
+  rateBps: number;
+  protectionDays: number;
+  protectionApplies: boolean;
+  context: string;
 };
 
 export type Note = {

@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { canRegisterDeals, isPartner, isRole, isStaff } from "./access";
 import { requireAdmin, requireUser, startSession } from "./auth";
 import {
   addContact,
@@ -12,6 +13,7 @@ import {
   decideApplication,
   decideDeal,
   findUserByEmail,
+  nextQueueItem,
   publishResource,
   recordRefund,
   recordRevenue,
@@ -23,6 +25,7 @@ import {
   setRecordOwner,
   setReviewDate,
   setUserActive,
+  setUserRole,
   setTask,
   setTier,
   submitDeal,
@@ -31,7 +34,7 @@ import {
   updateDeal,
   updateNote,
   updatePartnerIdentity,
-  updateProgramSettings,
+  updateTypeRule,
   updateUserProfile,
   removeContact,
 } from "./domain";
@@ -117,7 +120,12 @@ export async function submitApplication(formData: FormData) {
     coexistence_review:
       "Recorded for PartnerStack coexistence review. Link-based affiliates are not enrolled here.",
   };
-  go(`/apply?status=${result.data.status}`, messages[result.data.status] ?? "Application recorded.");
+  const email = read(formData, "contactEmail").trim().toLowerCase();
+  const params = new URLSearchParams({
+    email,
+    code: result.data.referenceCode,
+  });
+  go(`/apply/status?${params.toString()}`, messages[result.data.status] ?? "Application recorded.");
 }
 
 export async function reviewApplication(formData: FormData) {
@@ -127,9 +135,15 @@ export async function reviewApplication(formData: FormData) {
   const result = decideApplication(id, decision, read(formData, "reason"), actor);
   if (!result.ok) go(`/admin/applications/${id}`, result.error, "error");
   if (result.data.partnerOrgId) {
-    go(`/admin/partners/${result.data.partnerOrgId}`, "Application approved. Partner organization created.");
+    const next = nextQueueItem(`/admin/applications/${id}`);
+    go(
+      `/admin/partners/${result.data.partnerOrgId}`,
+      next
+        ? `Application approved. Partner organization created. Next in the queue: ${next.title}.`
+        : "Application approved. Partner organization created.",
+    );
   }
-  go(`/admin/applications/${id}`, decision === "rejected" ? "Application rejected." : "Application closed.");
+  openNext(`/admin/applications/${id}`, decision === "rejected" ? "Application rejected." : "Application closed.");
 }
 
 export async function moveLifecycle(formData: FormData) {
@@ -189,20 +203,23 @@ export async function changeReferences(formData: FormData) {
 export async function toggleTask(formData: FormData) {
   const actor = await requireUser();
   const result = setTask(read(formData, "taskId"), read(formData, "completed") === "1", actor);
-  const next = actor.role === "admin" ? `/admin/partners/${read(formData, "orgId")}` : "/portal/onboarding";
+  const next = isStaff(actor.role) ? `/admin/partners/${read(formData, "orgId")}` : "/portal/onboarding";
   go(next, result.ok ? "Checklist updated." : result.error, result.ok ? "ok" : "error");
 }
 
 export async function createDeal(formData: FormData) {
   const actor = await requireUser();
-  const orgId = actor.role === "partner" ? actor.partnerOrgId : read(formData, "orgId");
+  if (!canRegisterDeals(actor.role)) {
+    go("/portal/deals", "Viewers can follow deals. A company admin or member registers them.", "error");
+  }
+  const orgId = isPartner(actor.role) ? actor.partnerOrgId : read(formData, "orgId");
   if (!orgId) go("/portal/deals/new", "Missing partner organization.", "error");
   const result = submitDeal(orgId, dealFromForm(formData), actor);
   if (!result.ok) {
-    go(actor.role === "admin" ? `/admin/partners/${orgId}` : "/portal/deals/new", result.error, "error");
+    go(isStaff(actor.role) ? `/admin/partners/${orgId}` : "/portal/deals/new", result.error, "error");
   }
   go(
-    actor.role === "admin" ? `/admin/deals/${result.data.id}` : `/portal/deals/${result.data.id}`,
+    isStaff(actor.role) ? `/admin/deals/${result.data.id}` : `/portal/deals/${result.data.id}`,
     "Deal submitted for review.",
   );
 }
@@ -212,7 +229,14 @@ export async function reviewDeal(formData: FormData) {
   const id = read(formData, "id");
   const decision = read(formData, "decision") as "approved" | "rejected" | "lost";
   const result = decideDeal(id, decision, read(formData, "reason"), actor);
-  go(`/admin/deals/${id}`, result.ok ? "Deal decision recorded." : result.error, result.ok ? "ok" : "error");
+  if (!result.ok) go(`/admin/deals/${id}`, result.error, "error");
+  openNext(`/admin/deals/${id}`, "Deal decision recorded.");
+}
+
+function openNext(stay: string, done: string): never {
+  const next = nextQueueItem(stay);
+  if (next) go(next.href, `${done} Next: ${next.title}.`);
+  go(stay, `${done} Nothing else is waiting.`);
 }
 
 export async function addRevenue(formData: FormData) {
@@ -266,7 +290,7 @@ export async function saveNote(formData: FormData) {
     { entityType, entityId, visibility: requested, body: read(formData, "body") },
     actor,
   );
-  const fallback = actor.role === "admin" ? "/admin" : "/portal";
+  const fallback = isStaff(actor.role) ? "/admin" : "/portal";
   const returnTo = read(formData, "returnTo");
   const path = returnTo.split("?")[0];
   const next = path === "/portal" || path.startsWith("/portal/") || path.startsWith("/admin/") ? path : fallback;
@@ -278,19 +302,26 @@ export async function saveProgramSettings(formData: FormData) {
   const percent = Number(read(formData, "ratePercent"));
   const days = Number(read(formData, "protectionDays"));
   if (!Number.isFinite(percent) || !Number.isInteger(days)) {
-    go("/admin/settings", "Enter a referral rate and a whole number of protection days.", "error");
+    go("/admin/settings", "Enter a rate and a whole number of protection days.", "error");
   }
-  const result = updateProgramSettings(
-    { referralRateBps: Math.round(percent * 100), protectionDays: days },
+  const result = updateTypeRule(
+    read(formData, "typeId"),
+    {
+      rateKind: read(formData, "rateKind"),
+      rateBps: Math.round(percent * 100),
+      protectionDays: days,
+      protectionApplies: read(formData, "protectionApplies") === "1",
+      context: read(formData, "context"),
+    },
     actor,
   );
-  go("/admin/settings", result.ok ? "Program settings saved. Payouts stay off." : result.error, result.ok ? "ok" : "error");
+  go("/admin/settings", result.ok ? "Program rule saved. Payouts stay off." : result.error, result.ok ? "ok" : "error");
 }
 
 export async function saveDealUpdate(formData: FormData) {
   const actor = await requireUser();
   const id = read(formData, "id");
-  const fallback = actor.role === "admin" ? `/admin/deals/${id}` : `/portal/deals/${id}`;
+  const fallback = isStaff(actor.role) ? `/admin/deals/${id}` : `/portal/deals/${id}`;
   const result = updateDeal(id, dealFromForm(formData), actor);
   if (!result.ok) go(fallback, result.error, "error");
   go(fallback, result.data.changed ? "Registration updated." : "No changes to save.");
@@ -355,10 +386,13 @@ export async function saveReviewDate(formData: FormData) {
 
 export async function saveUserProfile(formData: FormData) {
   const actor = await requireUser();
-  const fallback = actor.role === "admin" ? "/admin/settings" : "/portal/settings";
+  const fallback = isStaff(actor.role) ? "/admin/settings" : "/portal/settings";
+  const first = read(formData, "firstName").trim();
+  const last = read(formData, "lastName").trim();
+  const name = first ? `${first} ${last}`.trim() : read(formData, "name");
   const result = updateUserProfile(
     read(formData, "userId") || actor.id,
-    { name: read(formData, "name"), email: read(formData, "email") },
+    { name, email: read(formData, "email") },
     actor,
   );
   const next = safePath(read(formData, "returnTo"), fallback);
@@ -368,7 +402,7 @@ export async function saveUserProfile(formData: FormData) {
 
 export async function saveNoteUpdate(formData: FormData) {
   const actor = await requireUser();
-  const fallback = actor.role === "admin" ? "/admin" : "/portal";
+  const fallback = isStaff(actor.role) ? "/admin" : "/portal";
   const result = updateNote(
     read(formData, "noteId"),
     { body: read(formData, "body"), visibility: read(formData, "visibility") },
@@ -378,15 +412,16 @@ export async function saveNoteUpdate(formData: FormData) {
 }
 
 export async function savePortalUser(formData: FormData) {
-  const actor = await requireAdmin();
-  const role = read(formData, "role") === "admin" ? "admin" : "partner";
-  const fallback = role === "admin" ? "/admin/settings" : `/admin/partners/${read(formData, "partnerOrgId")}`;
+  const actor = await requireUser();
+  const role = read(formData, "role");
+  if (!isRole(role)) go(isStaff(actor.role) ? "/admin/users" : "/portal/users", "Choose a role.", "error");
+  const fallback = isStaff(role) ? "/admin/users" : isStaff(actor.role) ? `/admin/partners/${read(formData, "partnerOrgId")}` : "/portal/users";
   const result = createPortalUser(
     {
       name: read(formData, "name"),
       email: read(formData, "email"),
       role,
-      partnerOrgId: role === "partner" ? read(formData, "partnerOrgId") : null,
+      partnerOrgId: isStaff(role) ? null : read(formData, "partnerOrgId") || actor.partnerOrgId,
       title: read(formData, "title"),
     },
     actor,
@@ -398,9 +433,18 @@ export async function savePortalUser(formData: FormData) {
   );
 }
 
+export async function saveUserRole(formData: FormData) {
+  const actor = await requireUser();
+  const fallback = isStaff(actor.role) ? "/admin/users" : "/portal/users";
+  const role = read(formData, "role");
+  if (!isRole(role)) go(fallback, "Choose a role.", "error");
+  const result = setUserRole(read(formData, "userId"), role, actor);
+  go(safePath(read(formData, "returnTo"), fallback), result.ok ? "Role updated." : result.error, result.ok ? "ok" : "error");
+}
+
 export async function saveUserAccess(formData: FormData) {
-  const actor = await requireAdmin();
-  const fallback = actor.role === "admin" ? "/admin/settings" : "/portal";
+  const actor = await requireUser();
+  const fallback = isStaff(actor.role) ? "/admin/settings" : "/portal";
   const result = setUserActive(read(formData, "userId"), read(formData, "active") === "1", actor);
   go(safePath(read(formData, "returnTo"), fallback), result.ok ? "Access updated." : result.error, result.ok ? "ok" : "error");
 }

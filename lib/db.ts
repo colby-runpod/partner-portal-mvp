@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { ONBOARDING_STEPS, TYPE_RULE_DEFAULTS } from "./onboarding";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +16,10 @@ export function getDb(): DatabaseSync {
   const file = dbFilePath();
   if (globalForDb.prmDb && globalForDb.prmDbPath === file) {
     ensureDealColumns(globalForDb.prmDb);
+    ensureApplicationCodes(globalForDb.prmDb);
+    ensureOnboardingCatalog(globalForDb.prmDb);
+    ensureTypeRules(globalForDb.prmDb);
+    ensureAccessRoles(globalForDb.prmDb);
     return globalForDb.prmDb;
   }
   if (globalForDb.prmDb) {
@@ -27,6 +32,10 @@ export function getDb(): DatabaseSync {
   db.exec("PRAGMA foreign_keys = ON;");
   migrate(db);
   ensureDealColumns(db);
+  ensureApplicationCodes(db);
+  ensureOnboardingCatalog(db);
+  ensureTypeRules(db);
+  ensureAccessRoles(db);
   globalForDb.prmDb = db;
   globalForDb.prmDbPath = file;
   return db;
@@ -254,6 +263,118 @@ function ensureDealColumns(db: DatabaseSync) {
   add("product_interest", "TEXT");
 }
 
+const REFERENCE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function mintReferenceCode(db: DatabaseSync): string {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    let raw = "";
+    for (let i = 0; i < 8; i += 1) raw += REFERENCE_ALPHABET[Math.floor(Math.random() * REFERENCE_ALPHABET.length)];
+    const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    const existing = db.prepare("SELECT id FROM applications WHERE reference_code = ?").get(code);
+    if (!existing) return code;
+  }
+  const fallback = randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase();
+  return `${fallback.slice(0, 4)}-${fallback.slice(4)}`;
+}
+
+function ensureApplicationCodes(db: DatabaseSync) {
+  const names = new Set(
+    (db.prepare("PRAGMA table_info(applications)").all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  if (!names.has("reference_code")) db.exec("ALTER TABLE applications ADD COLUMN reference_code TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_reference ON applications(reference_code)");
+  const missing = db.prepare("SELECT id FROM applications WHERE reference_code IS NULL OR reference_code = ''").all() as Array<{ id: string }>;
+  const assign = db.prepare("UPDATE applications SET reference_code = ? WHERE id = ?");
+  for (const row of missing) assign.run(mintReferenceCode(db), row.id);
+}
+
+function ensureAccessRoles(db: DatabaseSync) {
+  db.prepare("UPDATE users SET role = 'partnerships_admin' WHERE role = 'admin'").run();
+  db.prepare("UPDATE users SET role = 'partner_admin' WHERE role = 'partner'").run();
+  const insertUser = db.prepare(
+    `INSERT OR IGNORE INTO users (id, name, email, role, partner_org_id, active, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?)`,
+  );
+  const at = "2026-09-20T15:00:00.000Z";
+  insertUser.run("user_morgan", "Morgan Ellis", "morgan@runpod.example", "partnerships_reviewer", null, at);
+  insertUser.run("user_nia", "Nia Brooks", "nia@lumen.example", "partner_member", "org_lumen", at);
+  insertUser.run("user_devon", "Devon Cho", "devon@lumen.example", "partner_viewer", "org_lumen", at);
+  const insertContact = db.prepare(
+    `INSERT OR IGNORE INTO contacts (id, partner_org_id, name, email, title) VALUES (?, ?, ?, ?, ?)`,
+  );
+  insertContact.run("con_nia", "org_lumen", "Nia Brooks", "nia@lumen.example", "Partner manager");
+  insertContact.run("con_devon", "org_lumen", "Devon Cho", "devon@lumen.example", "Finance");
+}
+
+function ensureTypeRules(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS type_rules (
+      type_id TEXT PRIMARY KEY,
+      rate_kind TEXT NOT NULL,
+      rate_bps INTEGER NOT NULL,
+      protection_days INTEGER NOT NULL,
+      protection_applies INTEGER NOT NULL,
+      context TEXT NOT NULL
+    );
+  `);
+  const global = db.prepare("SELECT referral_rate_bps, protection_days FROM program_settings WHERE id = 1").get() as
+    | { referral_rate_bps: number; protection_days: number }
+    | undefined;
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO type_rules (type_id, rate_kind, rate_bps, protection_days, protection_applies, context)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  for (const rule of TYPE_RULE_DEFAULTS) {
+    const rate = rule.id === "reseller" && global ? global.referral_rate_bps : rule.rateBps;
+    const days = rule.id === "reseller" && global ? global.protection_days : rule.protectionDays;
+    insert.run(rule.id, rule.rateKind, rate, days, rule.protectionApplies ? 1 : 0, rule.context);
+  }
+  db.prepare("UPDATE resources SET body = ? WHERE id = 'res_deals' AND body LIKE '%90 days%'").run(
+    "Register the customer domain before active selling. Protection length and commission follow the partner type rule. A second partner cannot receive protection on the same domain while that window is open. Types with domain protection off do not hold the domain. Expired protection can be registered again. Existing Runpod direct customers are not eligible.",
+  );
+}
+
+function ensureOnboardingCatalog(db: DatabaseSync) {
+  const names = new Set(
+    (db.prepare("PRAGMA table_info(onboarding_tasks)").all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  const add = (name: string, definition: string) => {
+    if (!names.has(name)) db.exec(`ALTER TABLE onboarding_tasks ADD COLUMN ${name} ${definition}`);
+  };
+  add("step_key", "TEXT");
+  add("section", "TEXT");
+  add("detail", "TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_onboarding_step ON onboarding_tasks(partner_org_id, step_key)");
+  const orgs = db.prepare("SELECT id FROM partner_orgs").all() as Array<{ id: string }>;
+  const list = db.prepare("SELECT id, title, step_key FROM onboarding_tasks WHERE partner_org_id = ?");
+  const assign = db.prepare("UPDATE onboarding_tasks SET step_key = ?, section = ?, detail = ?, sort_order = ? WHERE id = ? AND (step_key IS NULL OR step_key = '')");
+  const insert = db.prepare(
+    `INSERT INTO onboarding_tasks (id, partner_org_id, title, required, sort_order, completed_at, step_key, section, detail)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+  );
+  for (const org of orgs) {
+    const tasks = list.all(org.id) as Array<{ id: string; title: string; step_key: string | null }>;
+    const used = new Set(tasks.map((task) => task.step_key).filter(Boolean));
+    for (const task of tasks) {
+      if (task.step_key) continue;
+      const match = ONBOARDING_STEPS.find((step) => step.title === task.title);
+      if (!match || used.has(match.key)) continue;
+      const index = ONBOARDING_STEPS.findIndex((step) => step.key === match.key);
+      assign.run(match.key, match.section, match.detail, index + 1, task.id);
+      used.add(match.key);
+    }
+    const keys = new Set(
+      (list.all(org.id) as Array<{ step_key: string | null }>).map((task) => task.step_key).filter(Boolean),
+    );
+    ONBOARDING_STEPS.forEach((step, index) => {
+      if (keys.has(step.key)) return;
+      insert.run(`task_${org.id}_${step.key}`, org.id, step.title, step.required ? 1 : 0, index + 1, step.key, step.section, step.detail);
+    });
+  }
+  const refresh = db.prepare("UPDATE onboarding_tasks SET section = ?, title = ?, detail = ? WHERE step_key = ?");
+  for (const step of ONBOARDING_STEPS) refresh.run(step.section, step.title, step.detail, step.key);
+}
+
 function ensureDemoRecords(db: DatabaseSync) {
   db.prepare(
     `INSERT OR IGNORE INTO deals (
@@ -317,13 +438,13 @@ function seed(db: DatabaseSync) {
     `INSERT INTO users (id, name, email, role, partner_org_id, active, created_at)
      VALUES (?, ?, ?, ?, ?, 1, ?)`,
   );
-  insertUser.run("user_colby", "Colby", "colby@runpod.example", "admin", null, at);
-  insertUser.run("user_lumen", "Avery Quinn", "avery@lumen.example", "partner", "org_lumen", at);
+  insertUser.run("user_colby", "Colby", "colby@runpod.example", "partnerships_admin", null, at);
+  insertUser.run("user_lumen", "Avery Quinn", "avery@lumen.example", "partner_admin", "org_lumen", at);
   insertUser.run(
     "user_northstar",
     "Jordan Hale",
     "jordan@northstar.example",
-    "partner",
+    "partner_admin",
     "org_northstar",
     at,
   );
@@ -698,7 +819,7 @@ function seed(db: DatabaseSync) {
     "res_deals",
     "Deal registration rules",
     "How protection, conflicts, and expiry work for a non-link referral.",
-    "Register the customer domain before active selling. An approved registration holds protection for 90 days. A second partner cannot receive protection on the same domain while that window is open. Expired protection can be registered again. Existing Runpod direct customers are not eligible.",
+    "Register the customer domain before active selling. Protection length and commission follow the partner type rule. A second partner cannot receive protection on the same domain while that window is open. Types with domain protection off do not hold the domain. Expired protection can be registered again. Existing Runpod direct customers are not eligible.",
     "registered",
     "onboarding",
   );

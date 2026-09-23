@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { isPartner, ROLE_LABEL } from "@/lib/access";
 import type { SessionUser } from "@/lib/types";
 import { AccountMenu } from "./account-menu";
 import { Crumb } from "./crumb";
@@ -14,6 +15,7 @@ const adminNav: NavGroup[] = [
       { href: "/admin/attention", label: "Attention", icon: "bell" },
       { href: "/admin/applications", label: "Applications", icon: "inbox" },
       { href: "/admin/partners", label: "Partners", icon: "partners" },
+      { href: "/admin/users", label: "Users", icon: "partners" },
     ],
   },
   {
@@ -40,6 +42,7 @@ const portalNav: NavGroup[] = [
     items: [
       { href: "/portal", label: "Home", icon: "home" },
       { href: "/portal/company", label: "Company", icon: "building" },
+      { href: "/portal/users", label: "Users", icon: "partners" },
       { href: "/portal/deals", label: "Deals", icon: "deals" },
       { href: "/portal/onboarding", label: "Onboarding", icon: "check" },
       { href: "/portal/outcomes", label: "Outcomes", icon: "chart" },
@@ -62,7 +65,7 @@ export function Shell({
   attentionCount?: number;
   children: ReactNode;
 }) {
-  const partner = user.role === "partner";
+  const partner = isPartner(user.role);
   const home = partner ? "/portal" : "/admin";
   return (
     <div className="app">
@@ -89,7 +92,7 @@ export function Shell({
           </Link>
           <AccountMenu
             name={user.name}
-            detail={partner ? user.partnerOrgName ?? "Partner" : "Partnerships"}
+            detail={ROLE_LABEL[user.role]}
             settingsHref={partner ? "/portal/settings" : "/admin/settings"}
           />
         </div>

@@ -36,6 +36,9 @@ const LABELS: Record<string, string> = {
   si: "SI / consulting",
   technology: "Technology / integration",
   referral: "Affiliate / referral",
+  strategic_alliance: "Strategic alliance",
+  model: "Model / AI",
+  cloud: "Cloud and marketplace",
   sourced: "Sourced",
   influenced: "Influenced",
   gpu_cloud: "GPU cloud",
@@ -115,6 +118,7 @@ const EVENT_LABEL: Record<string, string> = {
   name_updated: "Name updated",
   email_updated: "Sign-in email updated",
   user_added: "Sign-in added",
+  role_changed: "Role changed",
   access_disabled: "Sign-in turned off",
   access_enabled: "Sign-in turned on",
   owner_reassigned: "Owner reassigned",
@@ -204,6 +208,7 @@ export function protectionPhrase(iso: string | null, status: string): string {
   if (status === "in_review" || status === "submitted") return "Starts if approved";
   if (status === "rejected" || status === "lost") return "None";
   if (status === "won") return "Closed";
+  if (status === "approved" && !iso) return "No domain protection";
   const days = daysUntil(iso);
   if (status === "expired" || (days !== null && days < 0)) return iso ? `Ended ${formatWhen(iso)}` : "Ended";
   if (days === null) return "—";

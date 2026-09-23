@@ -155,7 +155,9 @@ check("approve application creates an isolated partner", () => {
   assert.equal(org?.certification, "none");
   assert.equal(org?.lifecycle, "qualified");
   const tasks = domain.listTasks(orgId);
-  assert.equal(tasks.length, 4);
+  assert.equal(tasks.length, 7);
+  assert.ok(tasks.some((task) => task.stepKey === "type"));
+  assert.ok(tasks.some((task) => task.stepKey === "qualified"));
   const offboard = domain.setPartnerStatus(orgId, "offboarded", admin());
   assert.equal(offboard.ok, true);
   const user = domain.listUsers().find((item) => item.partnerOrgId === orgId);
@@ -229,17 +231,22 @@ check("portal people cannot cross organizations or own records", () => {
   const lumen = domain.findUser("user_lumen");
   assert.ok(lumen);
   const denied = domain.createPortalUser(
-    { name: "Nope", email: "nope-people@lumen.example", role: "partner", partnerOrgId: "org_lumen", title: "Ops" },
+    { name: "Nope", email: "nope-people@lumen.example", role: "partnerships_admin", partnerOrgId: null, title: "" },
     lumen,
   );
   assert.equal(denied.ok, false);
+  const cross = domain.createPortalUser(
+    { name: "Nope", email: "nope-people@northstar.example", role: "partner_member", partnerOrgId: "org_northstar", title: "Ops" },
+    lumen,
+  );
+  assert.equal(cross.ok, false);
   const duplicate = domain.createPortalUser(
-    { name: "Avery Two", email: "avery@lumen.example", role: "partner", partnerOrgId: "org_lumen", title: "Ops" },
+    { name: "Avery Two", email: "avery@lumen.example", role: "partner_member", partnerOrgId: "org_lumen", title: "Ops" },
     admin(),
   );
   assert.equal(duplicate.ok, false);
   const created = domain.createPortalUser(
-    { name: "Casey Ng", email: "casey.ng@lumen.example", role: "partner", partnerOrgId: "org_lumen", title: "Ops" },
+    { name: "Casey Ng", email: "casey.ng@lumen.example", role: "partner_member", partnerOrgId: "org_lumen", title: "Ops" },
     admin(),
   );
   assert.equal(created.ok, true);
@@ -353,8 +360,117 @@ check("attention queue and program settings", () => {
   assert.equal(domain.getSettings().payoutsEnabled, false);
   assert.equal(domain.getSettings().referralRateBps, 800);
   domain.updateProgramSettings({ referralRateBps: 1000, protectionDays: 90 }, admin());
+  const rules = domain.listTypeRules();
+  assert.equal(rules.length, 6);
+  assert.equal(rules.every((rule) => rule.context.length >= 12), true);
+  assert.equal(rules.find((rule) => rule.typeId === "cloud")?.rateKind, "none");
+  assert.equal(rules.find((rule) => rule.typeId === "cloud")?.protectionApplies, false);
+  assert.equal(rules.find((rule) => rule.typeId === "model")?.rateKind, "revenue_share");
+  assert.equal(rules.find((rule) => rule.typeId === "strategic")?.protectionApplies, false);
+  assert.equal(domain.ruleForPartnerType("referral").typeId, "reseller");
+  assert.equal(domain.ruleForPartnerType("strategic_alliance").typeId, "strategic");
   const contact = domain.addContact("org_lumen", { name: "Casey Ng", email: "not-an-email", title: "Ops" }, admin());
   assert.equal(contact.ok, false);
+});
+
+check("applicant reference and partner updates", () => {
+  const created = domain.createApplication({
+    companyName: "Status Check Co",
+    domain: "status-check.example",
+    contactName: "Ada Status",
+    contactEmail: "ada@status-check.example",
+    partnerType: "referral",
+    motion: "non_link_referral",
+    country: "United States",
+    useCase: "Checking the public status page.",
+    expectedMonthlyReferrals: "3",
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.match(created.data.referenceCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  const found = domain.lookupApplication("ada@status-check.example", created.data.referenceCode.toLowerCase());
+  assert.equal(found?.status, "in_review");
+  assert.equal(found?.companyName, "Status Check Co");
+  assert.equal(domain.lookupApplication("other@status-check.example", created.data.referenceCode), null);
+  assert.equal(domain.lookupApplication("ada@status-check.example", "ZZZZ-9999"), null);
+  const updates = domain.listPartnerUpdates("org_lumen");
+  assert.ok(updates.some((item) => item.href === "/portal/deals/deal_cedar"));
+  assert.equal(updates.some((item) => item.detail.includes("Do not approve")), false);
+  const northstar = domain.listPartnerUpdates("org_northstar");
+  assert.ok(northstar.some((item) => item.href === "/portal/deals/deal_acme"));
+  const next = domain.nextQueueItem("/admin/deals/deal_conflict");
+  assert.ok(next);
+  assert.notEqual(next?.href, "/admin/deals/deal_conflict");
+});
+
+check("partner type rules drive protection and commission", () => {
+  const cloudApp = domain.createApplication({
+    companyName: "Nimbus Cloud",
+    domain: "nimbus-cloud.example",
+    contactName: "Noor Cloud",
+    contactEmail: "noor@nimbus-cloud.example",
+    partnerType: "cloud",
+    motion: "non_link_referral",
+    country: "United States",
+    useCase: "Marketplace listing for GPU capacity.",
+    expectedMonthlyReferrals: "2",
+  });
+  assert.equal(cloudApp.ok, true);
+  if (!cloudApp.ok) return;
+  const approved = domain.decideApplication(cloudApp.data.id, "approved", "Qualified cloud channel.", admin());
+  assert.equal(approved.ok, true);
+  if (!approved.ok || !approved.data.partnerOrgId) return;
+  const before = domain.listCommissions().length;
+  const submitted = domain.submitDeal(
+    approved.data.partnerOrgId,
+    registration({
+      customerName: "Harbor Grid",
+      customerDomain: "harbor-grid.example",
+      title: "Marketplace capacity",
+      estimatedValue: "5000",
+      customerContactEmail: "buyer@harbor-grid.example",
+    }),
+    admin(),
+  );
+  assert.equal(submitted.ok, true);
+  if (!submitted.ok) return;
+  const decision = domain.decideDeal(submitted.data.id, "approved", "", admin());
+  assert.equal(decision.ok, true);
+  const deal = domain.getDeal(submitted.data.id);
+  assert.equal(deal?.status, "approved");
+  assert.equal(deal?.protectionExpiresAt, null);
+  const revenue = domain.recordRevenue(submitted.data.id, "1000", admin());
+  assert.equal(revenue.ok, true);
+  assert.equal(domain.listCommissions().length, before);
+  const model = domain.updateTypeRule(
+    "model",
+    {
+      rateKind: "revenue_share",
+      rateBps: 500,
+      protectionDays: 90,
+      protectionApplies: false,
+      context: "Hosting share for verification. This is not a referral commission.",
+    },
+    admin(),
+  );
+  assert.equal(model.ok, true);
+  assert.equal(domain.getSettings().referralRateBps, 1000);
+  assert.equal(domain.getSettings().payoutsEnabled, false);
+  const reviewer = domain.findUser("user_morgan");
+  const viewer = domain.findUser("user_devon");
+  assert.ok(reviewer && viewer);
+  assert.equal(reviewer.role, "partnerships_reviewer");
+  assert.equal(viewer.role, "partner_viewer");
+  assert.equal(domain.updateProgramSettings({ referralRateBps: 1000, protectionDays: 90 }, reviewer).ok, false);
+  const viewerDeal = domain.submitDeal("org_lumen", registration({ customerDomain: "viewer-block.example", customerName: "Viewer Block" }), viewer);
+  assert.equal(viewerDeal.ok, false);
+  const member = domain.findUser("user_nia");
+  assert.equal(member?.role, "partner_member");
+  assert.equal(domain.createPortalUser(
+    { name: "Blocked", email: "blocked-role@lumen.example", role: "partner_viewer", partnerOrgId: "org_lumen", title: "Ops" },
+    member!,
+  ).ok, false);
+  assert.equal(domain.setUserRole("user_colby", "partnerships_reviewer", admin()).ok, false);
 });
 
 if (failures.length) {

@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { canWriteNotes } from "@/lib/access";
 import { requirePartner } from "@/lib/auth";
 import { getPartner, listContacts, listNotes, listOrgActivity, listOrgUsers } from "@/lib/domain";
 import { formatDate, label, reviewUrgency } from "@/lib/format";
@@ -67,6 +68,7 @@ export default async function CompanyPage() {
             returnTo="/portal/company"
             allowInternal={false}
             editorId={user.id}
+            canWrite={canWriteNotes(user.role)}
           />
         </div>
         <section className="card">

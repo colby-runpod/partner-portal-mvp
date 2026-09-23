@@ -9,6 +9,7 @@ export function NotesPanel({
   returnTo,
   allowInternal,
   editorId,
+  canWrite = true,
 }: {
   notes: Note[];
   entityType: "partner" | "deal";
@@ -16,6 +17,7 @@ export function NotesPanel({
   returnTo: string;
   allowInternal: boolean;
   editorId: string;
+  canWrite?: boolean;
 }) {
   return (
     <section className="card">
@@ -27,7 +29,7 @@ export function NotesPanel({
       </p>
       {notes.length === 0 ? <p className="empty">No notes yet.</p> : null}
       {notes.map((note) => {
-        const canEdit = allowInternal || note.authorUserId === editorId;
+        const canEdit = canWrite && (allowInternal || note.authorUserId === editorId);
         return (
           <article key={note.id} className="note">
             <div className="row">
@@ -62,7 +64,7 @@ export function NotesPanel({
           </article>
         );
       })}
-      <form action={saveNote}>
+      {canWrite ? <form action={saveNote}>
         <input type="hidden" name="entityType" value={entityType} />
         <input type="hidden" name="entityId" value={entityId} />
         <input type="hidden" name="returnTo" value={returnTo} />
@@ -82,7 +84,7 @@ export function NotesPanel({
           <input type="hidden" name="visibility" value="shared" />
         )}
         <button type="submit">Save note</button>
-      </form>
+      </form> : <p className="muted">Viewers can read notes. A company admin or member writes them.</p>}
     </section>
   );
 }

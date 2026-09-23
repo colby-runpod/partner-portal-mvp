@@ -1,6 +1,7 @@
 import Link from "next/link";
+import { canRegisterDeals } from "@/lib/access";
 import { requirePartner } from "@/lib/auth";
-import { listDeals } from "@/lib/domain";
+import { getPartner, listDeals, ruleForPartnerType } from "@/lib/domain";
 import { daysUntil, money, protectionPhrase } from "@/lib/format";
 import { Badge, PageHeader } from "@/components/ui";
 
@@ -8,19 +9,20 @@ export const metadata = { title: "Deals" };
 
 export default async function PortalDealsPage() {
   const user = await requirePartner();
+  const rule = ruleForPartnerType(getPartner(user.partnerOrgId!)?.partnerType ?? "referral");
   const deals = listDeals({ partnerOrgId: user.partnerOrgId! }).slice().sort(byUrgency);
   return (
     <>
       <PageHeader
         kicker="DP-01"
         title="Your deals"
-        lede="Sourced deals can earn referral commission after revenue is verified. Influenced deals do not. Protection is decided by Partnerships."
-        action={<Link className="button" href="/portal/deals/new">Register a deal</Link>}
+        lede={`${rule.title}. ${rule.context}`}
+        action={canRegisterDeals(user.role) ? <Link className="button" href="/portal/deals/new">Register a deal</Link> : undefined}
       />
       {deals.length === 0 ? (
         <section className="card">
           <p className="empty">No registrations yet.</p>
-          <Link className="button" href="/portal/deals/new">Register a deal</Link>
+          {canRegisterDeals(user.role) ? <Link className="button" href="/portal/deals/new">Register a deal</Link> : <p className="muted">A company admin or member registers a customer.</p>}
         </section>
       ) : null}
       {deals.length ? <div className="table-wrap card">

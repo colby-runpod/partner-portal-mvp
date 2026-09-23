@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
+import { isPartner, isStaff } from "./access";
 import { addEvent } from "./db";
 import { findUser } from "./domain";
 import type { SessionUser } from "./types";
@@ -21,13 +22,13 @@ export async function requireUser(): Promise<SessionUser> {
 
 export async function requireAdmin(): Promise<SessionUser> {
   const user = await requireUser();
-  if (user.role !== "admin") redirect("/portal");
+  if (!isStaff(user.role)) redirect("/portal");
   return user;
 }
 
 export async function requirePartner(): Promise<SessionUser> {
   const user = await requireUser();
-  if (user.role !== "partner" || !user.partnerOrgId) redirect("/admin");
+  if (!isPartner(user.role) || !user.partnerOrgId) redirect("/admin");
   return user;
 }
 
@@ -47,9 +48,9 @@ export async function startSession(user: SessionUser) {
     entityId: user.id,
     actorUserId: user.id,
     action: "signed_in",
-    note: user.role === "admin" ? "Partnerships console" : user.partnerOrgName,
+    note: isStaff(user.role) ? "Partnerships console" : user.partnerOrgName,
   });
-  redirect(user.role === "admin" ? "/admin" : "/portal");
+  redirect(isStaff(user.role) ? "/admin" : "/portal");
 }
 
 export async function signIn(formData: FormData) {

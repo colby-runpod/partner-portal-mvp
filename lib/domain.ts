@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { addEvent, getDb } from "./db";
+import { canCompleteOnboarding, canManageProgram, canRegisterDeals, canWriteNotes, isPartner, isRole, isStaff, rolesActorCanAssign } from "./access";
+import { addEvent, getDb, mintReferenceCode } from "./db";
+import type { Role } from "./access";
+import { ONBOARDING_STEPS, PARTNER_TYPE_GUIDE, TYPE_RULE_DEFAULTS } from "./onboarding";
 import {
   daysUntil,
   dollarsToCents,
@@ -18,6 +21,7 @@ import {
   TIER_RANK,
   type AgreementStatus,
   type Application,
+  type ApplicationReceipt,
   type AttentionItem,
   type Attribution,
   type AuditEvent,
@@ -31,6 +35,7 @@ import {
   type OnboardingTask,
   type PartnerOrg,
   type PartnerStatus,
+  type PartnerUpdate,
   type PartnerType,
   type ProgramSettings,
   type ProtectionConflict,
@@ -41,6 +46,7 @@ import {
   type SessionUser,
   type Stage,
   type Tier,
+  type TypeRule,
 } from "./types";
 
 type Row = Record<string, unknown>;
@@ -70,11 +76,36 @@ function commissionCents(amountCents: number, rateBps: number): number {
 
 export function getSettings(): ProgramSettings {
   const row = getDb().prepare("SELECT * FROM program_settings WHERE id = 1").get() as Row;
+  const reseller = listTypeRules().find((rule) => rule.typeId === "reseller");
   return {
-    referralRateBps: num(row, "referral_rate_bps"),
-    protectionDays: num(row, "protection_days"),
+    referralRateBps: reseller?.rateBps ?? num(row, "referral_rate_bps"),
+    protectionDays: reseller?.protectionDays ?? num(row, "protection_days"),
     payoutsEnabled: num(row, "payouts_enabled") === 1,
   };
+}
+
+export function listTypeRules(): TypeRule[] {
+  const rows = getDb().prepare("SELECT * FROM type_rules").all() as Row[];
+  const byId = new Map(rows.map((row) => [str(row, "type_id"), row]));
+  return PARTNER_TYPE_GUIDE.map((type) => {
+    const row = byId.get(type.id);
+    const fallback = TYPE_RULE_DEFAULTS.find((rule) => rule.id === type.id);
+    return {
+      typeId: type.id,
+      title: type.title,
+      body: type.body,
+      rateKind: (row ? str(row, "rate_kind") : fallback?.rateKind ?? "none") as TypeRule["rateKind"],
+      rateBps: row ? num(row, "rate_bps") : fallback?.rateBps ?? 0,
+      protectionDays: row ? num(row, "protection_days") : fallback?.protectionDays ?? 90,
+      protectionApplies: row ? num(row, "protection_applies") === 1 : fallback?.protectionApplies ?? false,
+      context: row ? str(row, "context") : fallback?.context ?? type.body,
+    };
+  });
+}
+
+export function ruleForPartnerType(partnerType: string): TypeRule {
+  const guide = PARTNER_TYPE_GUIDE.find((type) => type.matches.includes(partnerType)) ?? PARTNER_TYPE_GUIDE[0];
+  return listTypeRules().find((rule) => rule.typeId === guide.id) ?? listTypeRules()[0];
 }
 
 export function listUsers(): SessionUser[] {
@@ -323,6 +354,31 @@ function mapApplication(row: Row): Application {
     submittedAt: maybe(row, "submitted_at"),
     decidedAt: maybe(row, "decided_at"),
     createdAt: str(row, "created_at"),
+    referenceCode: maybe(row, "reference_code") ?? "",
+  };
+}
+
+export function lookupApplication(email: string, code: string): ApplicationReceipt | null {
+  const normalizedEmail = email.trim().toLowerCase();
+  const compact = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!isEmail(normalizedEmail) || compact.length !== 8) return null;
+  const rows = getDb()
+    .prepare(
+      `SELECT a.*, u.name AS owner_name
+       FROM applications a
+       LEFT JOIN users u ON u.id = a.owner_user_id
+       WHERE lower(a.contact_email) = ?`,
+    )
+    .all(normalizedEmail) as Row[];
+  const match = rows.map(mapApplication).find((application) => application.referenceCode.replace(/-/g, "") === compact);
+  if (!match) return null;
+  return {
+    companyName: match.companyName,
+    status: match.status,
+    reason: match.decisionReason,
+    referenceCode: match.referenceCode,
+    submittedAt: match.submittedAt,
+    decidedAt: match.decidedAt,
   };
 }
 
@@ -397,6 +453,9 @@ export function listTasks(partnerOrgId: string): OnboardingTask[] {
     required: num(row, "required") === 1,
     sortOrder: num(row, "sort_order"),
     completedAt: maybe(row, "completed_at"),
+    stepKey: maybe(row, "step_key"),
+    section: maybe(row, "section") ?? "",
+    detail: maybe(row, "detail") ?? "",
   }));
 }
 
@@ -569,14 +628,14 @@ export type Reconciliation = {
 export function reconcile(): Reconciliation {
   refreshExpiredDeals();
   const db = getDb();
-  const sourced = db
+  const sourcedRows = db
     .prepare(
-      `SELECT COUNT(*) AS count
+      `SELECT d.attribution AS attribution, o.partner_type AS partner_type
        FROM revenue_events r
        JOIN deals d ON d.id = r.deal_id
-       WHERE d.attribution = 'sourced'`,
+       JOIN partner_orgs o ON o.id = r.partner_org_id`,
     )
-    .get() as Row;
+    .all() as Row[];
   const lines = db.prepare("SELECT COUNT(*) AS count FROM commission_lines").get() as Row;
   const influencedLeak = db
     .prepare(
@@ -605,7 +664,9 @@ export function reconcile(): Reconciliation {
     )
     .get() as Row;
   const settings = getSettings();
-  const sourcedRevenueEvents = num(sourced, "count");
+  const sourcedRevenueEvents = sourcedRows.filter((row) =>
+    earnsCommission(str(row, "attribution"), ruleForPartnerType(str(row, "partner_type"))),
+  ).length;
   const commissionLines = num(lines, "count");
   const influencedRevenueWithCommission = num(influencedLeak, "count");
   const overlappingProtections = overlaps.map((row) => str(row, "customer_domain"));
@@ -752,21 +813,23 @@ function classifyApplication(input: ApplicationInput, ignoreApplicationId?: stri
   return { companyName, domain, contactName, contactEmail, country, useCase, expected, status, reason, duplicateOf, action };
 }
 
-export function createApplication(input: ApplicationInput): Result<{ id: string; status: string }> {
+export function createApplication(input: ApplicationInput): Result<{ id: string; status: string; referenceCode: string }> {
   const classified = classifyApplication(input);
   const { companyName, domain, contactName, contactEmail, country, useCase, expected, status, reason, duplicateOf, action } = classified;
 
   const id = `app_${randomUUID().slice(0, 8)}`;
   const at = nowIso();
   const db = getDb();
+  const referenceCode = mintReferenceCode(db);
   db.prepare(
     `INSERT INTO applications (
-      id, company_name, domain, contact_name, contact_email, partner_type, motion, country,
+      id, reference_code, company_name, domain, contact_name, contact_email, partner_type, motion, country,
       use_case, expected_monthly_referrals, status, decision_reason, owner_user_id,
       agreement_status, partner_org_id, duplicate_of_partner_id, submitted_at, decided_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', NULL, ?, ?, NULL, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', NULL, ?, ?, NULL, ?)`,
   ).run(
     id,
+    referenceCode,
     companyName || "Unknown company",
     domain || "invalid",
     contactName || "Unknown",
@@ -790,11 +853,11 @@ export function createApplication(input: ApplicationInput): Result<{ id: string;
     action,
     note: reason ?? "Queued for qualification.",
   });
-  return { ok: true, data: { id, status } };
+  return { ok: true, data: { id, status, referenceCode } };
 }
 
 export function updateApplication(id: string, input: ApplicationInput, actor: SessionUser): Result<{ status: string }> {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can correct an application." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can correct an application." };
   const current = getApplication(id);
   if (!current) return { ok: false, error: "Application not found." };
   if (["approved", "rejected", "closed"].includes(current.status)) {
@@ -890,7 +953,7 @@ export function decideApplication(
       );
       db.prepare(
         `INSERT INTO users (id, name, email, role, partner_org_id, active, created_at)
-         VALUES (?, ?, ?, 'partner', ?, 1, ?)`,
+         VALUES (?, ?, ?, 'partner_admin', ?, 1, ?)`,
       ).run(userId, application.contactName, application.contactEmail, orgId, at);
       db.prepare(
         `INSERT INTO contacts (id, partner_org_id, name, email, title) VALUES (?, ?, ?, ?, 'Primary contact')`,
@@ -938,18 +1001,12 @@ export function decideApplication(
 }
 
 function createTasks(db: ReturnType<typeof getDb>, orgId: string) {
-  const titles = [
-    "Confirm company profile",
-    "Acknowledge program terms",
-    "Complete deal registration walkthrough",
-    "Submit first eligible referral",
-  ];
   const insert = db.prepare(
-    `INSERT INTO onboarding_tasks (id, partner_org_id, title, required, sort_order, completed_at)
-     VALUES (?, ?, ?, 1, ?, NULL)`,
+    `INSERT INTO onboarding_tasks (id, partner_org_id, title, required, sort_order, completed_at, step_key, section, detail)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
   );
-  titles.forEach((title, index) => {
-    insert.run(`task_${randomUUID().slice(0, 8)}`, orgId, title, index + 1);
+  ONBOARDING_STEPS.forEach((step, index) => {
+    insert.run(`task_${orgId}_${step.key}`, orgId, step.title, step.required ? 1 : 0, index + 1, step.key, step.section, step.detail);
   });
 }
 
@@ -1169,7 +1226,10 @@ function blank(value: string): string | null {
 export function setTask(taskId: string, completed: boolean, actor: SessionUser): Result {
   const row = getDb().prepare("SELECT * FROM onboarding_tasks WHERE id = ?").get(taskId) as Row | undefined;
   if (!row) return { ok: false, error: "Task not found." };
-  if (actor.role === "partner" && actor.partnerOrgId !== str(row, "partner_org_id")) {
+  if (!canCompleteOnboarding(actor.role)) {
+    return { ok: false, error: "Viewers can read the checklist. A company admin or member marks a step done." };
+  }
+  if (isPartner(actor.role) && actor.partnerOrgId !== str(row, "partner_org_id")) {
     return { ok: false, error: "That task belongs to another partner." };
   }
   getDb()
@@ -1290,7 +1350,10 @@ function futureCloseDate(raw: string): string | null {
 export function submitDeal(orgId: string, input: DealInput, actor: SessionUser): Result<{ id: string }> {
   const org = getPartner(orgId);
   if (!org) return { ok: false, error: "Partner not found." };
-  if (actor.role === "partner" && actor.partnerOrgId !== orgId) {
+  if (!canRegisterDeals(actor.role)) {
+    return { ok: false, error: "Viewers can follow deals. A company admin or member registers them." };
+  }
+  if (isPartner(actor.role) && actor.partnerOrgId !== orgId) {
     return { ok: false, error: "You can only register deals for your own organization." };
   }
   if (org.status !== "active") return { ok: false, error: "This partner cannot register deals in the current status." };
@@ -1341,7 +1404,7 @@ export function submitDeal(orgId: string, input: DealInput, actor: SessionUser):
       title,
       cents,
       attribution,
-      actor.role === "admin" ? actor.id : "user_colby",
+      isStaff(actor.role) ? actor.id : "user_colby",
       contactName,
       contactEmail,
       country,
@@ -1374,7 +1437,10 @@ export function submitDeal(orgId: string, input: DealInput, actor: SessionUser):
 export function updateDeal(id: string, input: DealInput, actor: SessionUser): Result<{ changed: boolean }> {
   const deal = getDeal(id);
   if (!deal) return { ok: false, error: "Deal not found." };
-  if (actor.role === "partner") {
+  if (!canRegisterDeals(actor.role)) {
+    return { ok: false, error: "Viewers can follow deals. A company admin or member updates a registration." };
+  }
+  if (isPartner(actor.role)) {
     if (actor.partnerOrgId !== deal.partnerOrgId) {
       return { ok: false, error: "You can only update deals for your own organization." };
     }
@@ -1400,7 +1466,7 @@ export function updateDeal(id: string, input: DealInput, actor: SessionUser): Re
   if (duplicate) {
     return { ok: false, error: "This partner already has an open registration for that customer domain." };
   }
-  const hubspot = actor.role === "admin" ? blank(input.hubspotDealId ?? "") : deal.hubspotDealId;
+  const hubspot = isStaff(actor.role) ? blank(input.hubspotDealId ?? "") : deal.hubspotDealId;
   const changes = [
     ["Customer", deal.customerName, fields.customerName],
     ["Domain", deal.customerDomain, fields.customerDomain],
@@ -1477,12 +1543,13 @@ export function decideDeal(
       error: `Protection is already held by ${deal.conflict.partnerName} until ${deal.conflict.protectionExpiresAt.slice(0, 10)}. Reject this claim or wait for that window to end.`,
     };
   }
-  const settings = getSettings();
+  const partner = getPartner(deal.partnerOrgId);
+  const rule = ruleForPartnerType(partner?.partnerType ?? "referral");
   const at = nowIso();
   let protection: string | null = null;
-  if (decision === "approved") {
+  if (decision === "approved" && rule.protectionApplies) {
     const end = new Date();
-    end.setUTCDate(end.getUTCDate() + settings.protectionDays);
+    end.setUTCDate(end.getUTCDate() + rule.protectionDays);
     protection = end.toISOString();
   }
   getDb()
@@ -1493,7 +1560,7 @@ export function decideDeal(
     )
     .run(
       decision,
-      reason.trim() || (decision === "approved" ? "Eligible. Protection granted." : null),
+      reason.trim() || (decision === "approved" ? (rule.protectionApplies ? "Eligible. Protection granted." : "Eligible. This partner type does not take customer-domain protection.") : null),
       actor.id,
       protection,
       at,
@@ -1506,7 +1573,9 @@ export function decideDeal(
     action: decision === "approved" ? "deal_approved" : decision === "rejected" ? "deal_rejected" : "deal_lost",
     note:
       decision === "approved"
-        ? `Protection for ${settings.protectionDays} days.`
+        ? rule.protectionApplies
+          ? `${rule.title}. Protection for ${rule.protectionDays} days.`
+          : `${rule.title}. Approved without customer-domain protection.`
         : reason.trim(),
   });
   return { ok: true, data: undefined };
@@ -1521,6 +1590,7 @@ export function recordRevenue(dealId: string, amount: string, actor: SessionUser
   const cents = dollarsToCents(amount);
   if (cents == null) return { ok: false, error: "Enter a positive revenue amount." };
   const settings = getSettings();
+  const rule = ruleForPartnerType(getPartner(deal.partnerOrgId)?.partnerType ?? "referral");
   if (settings.payoutsEnabled) return { ok: false, error: "Payouts are disabled in this MVP." };
   const at = nowIso();
   const eventId = `rev_${randomUUID().slice(0, 8)}`;
@@ -1536,8 +1606,8 @@ export function recordRevenue(dealId: string, amount: string, actor: SessionUser
       at,
       deal.id,
     );
-    if (deal.attribution === "sourced") {
-      const commission = commissionCents(cents, settings.referralRateBps);
+    if (earnsCommission(deal.attribution, rule)) {
+      const commission = commissionCents(cents, rule.rateBps);
       db.prepare(
         `INSERT INTO commission_lines (
           id, revenue_event_id, deal_id, partner_org_id, rate_bps, amount_cents, status, note, created_at
@@ -1547,9 +1617,11 @@ export function recordRevenue(dealId: string, amount: string, actor: SessionUser
         eventId,
         deal.id,
         deal.partnerOrgId,
-        settings.referralRateBps,
+        rule.rateBps,
         commission,
-        "Verification only. Live payout is excluded from this MVP.",
+        rule.rateKind === "revenue_share"
+          ? "Revenue share for verification. This is not a referral commission, and no payout was sent."
+          : "Referral commission for verification. No payout was sent.",
         at,
       );
     }
@@ -1563,7 +1635,7 @@ export function recordRevenue(dealId: string, amount: string, actor: SessionUser
     entityId: deal.id,
     actorUserId: actor.id,
     action: "revenue_recorded",
-    note: `${ref}. ${deal.attribution === "sourced" ? "Sourced commission calculated for verification." : "Influenced revenue does not earn referral commission."}`,
+    note: `${ref}. ${earnsCommission(deal.attribution, rule) ? "Commission calculated for verification from the partner type rule." : "This partner type or attribution does not earn commission."}`,
   });
   return { ok: true, data: undefined };
 }
@@ -1580,7 +1652,7 @@ export function recordRefund(dealId: string, amount: string, actor: SessionUser)
   if (cents > num(net, "total")) {
     return { ok: false, error: "Refund cannot exceed the net revenue recorded on this deal." };
   }
-  const settings = getSettings();
+  const rule = ruleForPartnerType(getPartner(deal.partnerOrgId)?.partnerType ?? "referral");
   const at = nowIso();
   const eventId = `rev_${randomUUID().slice(0, 8)}`;
   const ref = `refund_${randomUUID().slice(0, 8)}`;
@@ -1591,7 +1663,7 @@ export function recordRefund(dealId: string, amount: string, actor: SessionUser)
       `INSERT INTO revenue_events (id, deal_id, partner_org_id, kind, amount_cents, occurred_at, external_ref, created_at)
        VALUES (?, ?, ?, 'refund', ?, ?, ?, ?)`,
     ).run(eventId, deal.id, deal.partnerOrgId, -cents, at, ref, at);
-    if (deal.attribution === "sourced") {
+    if (earnsCommission(deal.attribution, rule)) {
       db.prepare(
         `INSERT INTO commission_lines (
           id, revenue_event_id, deal_id, partner_org_id, rate_bps, amount_cents, status, note, created_at
@@ -1601,8 +1673,8 @@ export function recordRefund(dealId: string, amount: string, actor: SessionUser)
         eventId,
         deal.id,
         deal.partnerOrgId,
-        settings.referralRateBps,
-        -commissionCents(cents, settings.referralRateBps),
+        rule.rateBps,
+        -commissionCents(cents, rule.rateBps),
         "Refund reversed the unremitted commission. No payout was sent.",
         at,
       );
@@ -1633,6 +1705,7 @@ export function publishResource(
   },
   actor: SessionUser,
 ): Result<{ id: string }> {
+  if (!canManageProgram(actor.role)) return { ok: false, error: "Only a Partnerships admin can publish a resource." };
   const title = input.title.trim();
   const summary = input.summary.trim();
   const body = input.body.trim();
@@ -1680,7 +1753,7 @@ export function addContact(
   input: { name: string; email: string; title: string },
   actor: SessionUser,
 ): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can add contacts." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can add contacts." };
   const org = getPartner(orgId);
   if (!org) return { ok: false, error: "Partner not found." };
   const name = input.name.trim();
@@ -1707,7 +1780,7 @@ export function updateContact(
   input: { name: string; email: string; title: string },
   actor: SessionUser,
 ): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can update contacts." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can update contacts." };
   const row = getDb().prepare("SELECT * FROM contacts WHERE id = ?").get(contactId) as Row | undefined;
   if (!row) return { ok: false, error: "Contact not found." };
   const name = input.name.trim();
@@ -1727,7 +1800,7 @@ export function updateContact(
 }
 
 export function removeContact(contactId: string, actor: SessionUser): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can remove contacts." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can remove contacts." };
   const row = getDb().prepare("SELECT * FROM contacts WHERE id = ?").get(contactId) as Row | undefined;
   if (!row) return { ok: false, error: "Contact not found." };
   getDb().prepare("DELETE FROM contacts WHERE id = ?").run(contactId);
@@ -1742,7 +1815,7 @@ export function removeContact(contactId: string, actor: SessionUser): Result {
 }
 
 export function updatePartnerIdentity(orgId: string, name: string, domain: string, actor: SessionUser): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can update a partner profile." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can update a partner profile." };
   const org = getPartner(orgId);
   if (!org) return { ok: false, error: "Partner not found." };
   const nextName = name.trim();
@@ -1766,7 +1839,7 @@ export function updatePartnerIdentity(orgId: string, name: string, domain: strin
 }
 
 export function setReviewDate(orgId: string, day: string, actor: SessionUser): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can set the agreement review date." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can set the agreement review date." };
   const org = getPartner(orgId);
   if (!org) return { ok: false, error: "Partner not found." };
   const value = day.trim();
@@ -1789,34 +1862,65 @@ export function listOrgUsers(orgId: string): SessionUser[] {
 }
 
 export function listAdmins(): SessionUser[] {
-  return listUsers().filter((user) => user.role === "admin");
+  return listUsers().filter((user) => isStaff(user.role));
+}
+
+function canGrant(actor: SessionUser, role: Role, partnerOrgId: string | null): boolean {
+  const side = isStaff(role) ? "staff" : "partner";
+  if (!rolesActorCanAssign(actor.role, side).includes(role)) return false;
+  if (isStaff(role)) return partnerOrgId == null;
+  return Boolean(partnerOrgId) && (actor.role !== "partner_admin" || partnerOrgId === actor.partnerOrgId);
+}
+
+function canChangeAccess(actor: SessionUser, target: SessionUser): boolean {
+  if (actor.role === "partnerships_admin") return true;
+  if (actor.role === "partnerships_reviewer" || actor.role === "partner_admin") {
+    const sameCompany = actor.role !== "partner_admin" || target.partnerOrgId === actor.partnerOrgId;
+    return sameCompany && (target.role === "partner_member" || target.role === "partner_viewer");
+  }
+  return false;
+}
+
+function canEditProfile(actor: SessionUser, target: SessionUser): boolean {
+  if (actor.id === target.id) return true;
+  if (actor.role === "partnerships_admin") return true;
+  if (actor.role === "partnerships_reviewer") return isPartner(target.role);
+  if (actor.role === "partner_admin") return target.partnerOrgId === actor.partnerOrgId;
+  return false;
+}
+
+function activeRoleCount(role: Role, partnerOrgId: string | null, exceptId: string): number {
+  const people = partnerOrgId ? listOrgUsers(partnerOrgId) : listUsers();
+  return people.filter((user) => user.role === role && user.active && user.id !== exceptId).length;
 }
 
 export function createPortalUser(
-  input: { name: string; email: string; role: "admin" | "partner"; partnerOrgId: string | null; title: string },
+  input: { name: string; email: string; role: Role; partnerOrgId: string | null; title: string },
   actor: SessionUser,
 ): Result<{ id: string }> {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can add a sign-in." };
+  if (!isRole(input.role) || !canGrant(actor, input.role, input.partnerOrgId)) {
+    return { ok: false, error: "You cannot grant that role." };
+  }
   const name = input.name.trim();
   const email = input.email.trim().toLowerCase();
   const title = input.title.trim();
   if (!name || name.length > 80) return { ok: false, error: "Enter a name." };
   if (!isEmail(email)) return { ok: false, error: "Enter a valid email." };
   if (findUserByEmail(email)) return { ok: false, error: "That email already has a sign-in." };
-  if (input.role === "admin") {
+  if (isStaff(input.role)) {
     const id = `user_${randomUUID().slice(0, 8)}`;
     getDb()
       .prepare(
         `INSERT INTO users (id, name, email, role, partner_org_id, active, created_at)
-         VALUES (?, ?, ?, 'admin', NULL, 1, ?)`,
+         VALUES (?, ?, ?, ?, NULL, 1, ?)`,
       )
-      .run(id, name, email, nowIso());
+      .run(id, name, email, input.role, nowIso());
     addEvent({
       entityType: "user",
       entityId: id,
       actorUserId: actor.id,
       action: "user_added",
-      note: `${name} · ${email}. Partnerships sign-in. No password is stored.`,
+      note: `${name} · ${email}. ${input.role === "partnerships_admin" ? "Partnerships admin" : "Partnerships reviewer"}. No password is stored.`,
     });
     return { ok: true, data: { id } };
   }
@@ -1830,8 +1934,8 @@ export function createPortalUser(
   const db = getDb();
   db.prepare(
     `INSERT INTO users (id, name, email, role, partner_org_id, active, created_at)
-     VALUES (?, ?, ?, 'partner', ?, ?, ?)`,
-  ).run(id, name, email, org.id, active, nowIso());
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, name, email, input.role, org.id, active, nowIso());
   db.prepare("INSERT INTO contacts (id, partner_org_id, name, email, title) VALUES (?, ?, ?, ?, ?)").run(
     `con_${randomUUID().slice(0, 8)}`,
     org.id,
@@ -1844,21 +1948,50 @@ export function createPortalUser(
     entityId: org.id,
     actorUserId: actor.id,
     action: "user_added",
-    note: `${name} · ${email} can sign in for ${org.name}. ${active ? "Access is on." : "Access stays off until the organization is restored."}`,
+    note: `${name} · ${email} can sign in for ${org.name} as ${input.role.replaceAll("_", " ")}. ${active ? "Access is on." : "Access stays off until the organization is restored."}`,
   });
   return { ok: true, data: { id } };
 }
 
-export function setUserActive(userId: string, active: boolean, actor: SessionUser): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can change access." };
+export function setUserRole(userId: string, role: Role, actor: SessionUser): Result {
   const target = findUser(userId);
   if (!target) return { ok: false, error: "User not found." };
-  if (!active && target.id === actor.id) return { ok: false, error: "You cannot turn off your own sign-in." };
-  if (!active && target.role === "admin") {
-    const others = listAdmins().filter((user) => user.active && user.id !== target.id);
-    if (others.length === 0) return { ok: false, error: "Keep at least one Partnerships sign-in." };
+  if (!isRole(role)) return { ok: false, error: "Choose a role." };
+  if (target.id === actor.id) return { ok: false, error: "You cannot change your own role." };
+  if (isStaff(role) !== isStaff(target.role)) {
+    return { ok: false, error: "A Partnerships sign-in stays with Runpod, and a company sign-in stays with that company." };
   }
-  if (active && target.role === "partner") {
+  if (!canGrant(actor, role, target.partnerOrgId)) return { ok: false, error: "You cannot grant that role." };
+  if (role === target.role) return { ok: false, error: "That role is already set." };
+  if (target.role === "partnerships_admin" && activeRoleCount("partnerships_admin", null, target.id) === 0) {
+    return { ok: false, error: "Keep at least one Partnerships admin." };
+  }
+  if (target.role === "partner_admin" && activeRoleCount("partner_admin", target.partnerOrgId, target.id) === 0) {
+    return { ok: false, error: "Keep at least one company admin." };
+  }
+  getDb().prepare("UPDATE users SET role = ? WHERE id = ?").run(role, target.id);
+  addEvent({
+    entityType: target.partnerOrgId ? "partner" : "user",
+    entityId: target.partnerOrgId ?? target.id,
+    actorUserId: actor.id,
+    action: "role_changed",
+    note: `${target.name} · ${target.role.replaceAll("_", " ")} → ${role.replaceAll("_", " ")}.`,
+  });
+  return { ok: true, data: undefined };
+}
+
+export function setUserActive(userId: string, active: boolean, actor: SessionUser): Result {
+  const target = findUser(userId);
+  if (!target) return { ok: false, error: "User not found." };
+  if (!canChangeAccess(actor, target)) return { ok: false, error: "You cannot change access for that role." };
+  if (!active && target.id === actor.id) return { ok: false, error: "You cannot turn off your own sign-in." };
+  if (!active && target.role === "partnerships_admin" && activeRoleCount("partnerships_admin", null, target.id) === 0) {
+    return { ok: false, error: "Keep at least one Partnerships admin." };
+  }
+  if (!active && target.role === "partner_admin" && activeRoleCount("partner_admin", target.partnerOrgId, target.id) === 0) {
+    return { ok: false, error: "Keep at least one company admin who can sign in." };
+  }
+  if (active && isPartner(target.role)) {
     const org = target.partnerOrgId ? getPartner(target.partnerOrgId) : null;
     if (!org || org.status === "suspended" || org.status === "offboarded") {
       return { ok: false, error: "Restore the organization before turning this sign-in on." };
@@ -1882,9 +2015,9 @@ export function setRecordOwner(
   ownerUserId: string,
   actor: SessionUser,
 ): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can reassign an owner." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can reassign an owner." };
   const owner = findUser(ownerUserId);
-  if (!owner || owner.role !== "admin" || !owner.active) {
+  if (!owner || !isStaff(owner.role) || !owner.active) {
     return { ok: false, error: "The owner must be an active Partnerships sign-in." };
   }
   if (entity === "partner") {
@@ -1933,14 +2066,15 @@ export function updateUserProfile(
 ): Result<{ changed: boolean }> {
   const target = findUser(userId);
   if (!target) return { ok: false, error: "User not found." };
-  if (actor.role !== "admin" && actor.id !== target.id) {
-    return { ok: false, error: "You can only update your own name." };
-  }
+  if (!canEditProfile(actor, target)) return { ok: false, error: "You can only update your own name." };
   const name = input.name.trim();
   if (!name || name.length > 80) return { ok: false, error: "Enter a name under 80 characters." };
   const email = (input.email.trim() || target.email).toLowerCase();
-  if (actor.role !== "admin" && email !== target.email.toLowerCase()) {
-    return { ok: false, error: "Partnerships updates the sign-in email." };
+  if (email !== target.email.toLowerCase() && actor.role !== "partnerships_admin" && actor.id === target.id) {
+    return { ok: false, error: "A Partnerships admin updates your sign-in email." };
+  }
+  if (email !== target.email.toLowerCase() && !canEditProfile(actor, target)) {
+    return { ok: false, error: "You cannot change that sign-in email." };
   }
   if (!isEmail(email)) return { ok: false, error: "Enter a valid email." };
   const existing = findUserByEmail(email);
@@ -1962,7 +2096,7 @@ export function addOnboardingTask(
   input: { title: string; required: boolean },
   actor: SessionUser,
 ): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can add onboarding tasks." };
+  if (!isStaff(actor.role)) return { ok: false, error: "Only Partnerships can add onboarding tasks." };
   const org = getPartner(orgId);
   if (!org) return { ok: false, error: "Partner not found." };
   const title = input.title.trim();
@@ -2013,10 +2147,13 @@ export function addNote(
   if (!body || body.length > 2000) return { ok: false, error: "Write a note under 2,000 characters." };
   const owner = noteOwner(input.entityType, input.entityId);
   if (!owner) return { ok: false, error: "That record was not found." };
-  if (actor.role === "partner" && actor.partnerOrgId !== owner) {
+  if (!canWriteNotes(actor.role)) {
+    return { ok: false, error: "Viewers can read shared notes. A company admin or member writes them." };
+  }
+  if (isPartner(actor.role) && actor.partnerOrgId !== owner) {
     return { ok: false, error: "You can only write notes on your own organization." };
   }
-  const visibility = actor.role === "partner" ? "shared" : input.visibility;
+  const visibility = isPartner(actor.role) ? "shared" : input.visibility;
   if (visibility !== "internal" && visibility !== "shared") {
     return { ok: false, error: "Choose who can see the note." };
   }
@@ -2047,14 +2184,17 @@ export function updateNote(
   const authorId = str(row, "author_user_id");
   const orgId = str(row, "partner_org_id");
   const currentVisibility = str(row, "visibility");
-  if (actor.role === "partner") {
+  if (!canWriteNotes(actor.role)) {
+    return { ok: false, error: "Viewers can read shared notes. A company admin or member edits them." };
+  }
+  if (isPartner(actor.role)) {
     if (actor.partnerOrgId !== orgId || authorId !== actor.id || currentVisibility !== "shared") {
       return { ok: false, error: "You can only edit shared notes you wrote." };
     }
   }
   const body = input.body.trim();
   if (!body || body.length > 2000) return { ok: false, error: "Write a note under 2,000 characters." };
-  const visibility = actor.role === "admin" && (input.visibility === "internal" || input.visibility === "shared")
+  const visibility = isStaff(actor.role) && (input.visibility === "internal" || input.visibility === "shared")
     ? input.visibility
     : currentVisibility;
   getDb().prepare("UPDATE notes SET body = ?, visibility = ? WHERE id = ?").run(body, visibility, noteId);
@@ -2103,6 +2243,181 @@ export function listOrgActivity(partnerOrgId: string, audience: "admin" | "partn
     )
     .all(partnerOrgId, partnerOrgId, audience) as Row[];
   return rows.map(mapEvent);
+}
+
+const PARTNER_UPDATE_ACTIONS = [
+  "deal_approved",
+  "deal_rejected",
+  "deal_lost",
+  "protection_expired",
+  "revenue_recorded",
+  "refund_recorded",
+  "commission_calculated",
+  "commission_reversed",
+  "lifecycle_advanced",
+  "lifecycle_override",
+  "tier_changed",
+  "certification_changed",
+  "status_changed",
+  "access_revoked",
+  "access_disabled",
+  "access_enabled",
+  "agreement_changed",
+  "partner_created",
+  "task_reopened",
+  "user_added",
+  "application_approved",
+  "application_rejected",
+];
+
+export function listPartnerUpdates(partnerOrgId: string): PartnerUpdate[] {
+  const partner = getPartner(partnerOrgId);
+  const updates: PartnerUpdate[] = [];
+  if (partner) {
+    const urgency = reviewUrgency(partner.agreementReviewOn);
+    if (urgency === "soon" || urgency === "overdue") {
+      updates.push({
+        id: `agreement:${partner.id}`,
+        title: urgency === "overdue" ? "Agreement review is overdue" : "Agreement review is coming up",
+        detail: "Partnerships records the renewal or exit on the company record.",
+        href: "/portal/company",
+        createdAt: partner.agreementReviewOn ?? new Date().toISOString(),
+        tone: urgency === "overdue" ? "bad" : "warn",
+      });
+    }
+  }
+  for (const deal of listDeals({ partnerOrgId })) {
+    if (deal.status !== "approved") continue;
+    const days = daysUntil(deal.protectionExpiresAt);
+    if (days === null || days < 0 || days > 30) continue;
+    updates.push({
+      id: `protection:${deal.id}`,
+      title: `${deal.customerName} protection is ending`,
+      detail: days === 0 ? "The window ends today." : `${days} days left. Partnerships decides whether it can be extended.`,
+      href: `/portal/deals/${deal.id}`,
+      createdAt: deal.protectionExpiresAt ?? new Date().toISOString(),
+      tone: days <= 7 ? "bad" : "warn",
+    });
+  }
+
+  const notes = getDb()
+    .prepare(
+      `SELECT n.id, n.entity_type, n.entity_id, n.body, n.created_at, d.customer_name
+       FROM notes n
+       LEFT JOIN deals d ON n.entity_type = 'deal' AND d.id = n.entity_id
+       WHERE n.partner_org_id = ? AND n.visibility = 'shared'
+       ORDER BY n.created_at DESC
+       LIMIT 6`,
+    )
+    .all(partnerOrgId) as Row[];
+  const history: PartnerUpdate[] = notes.map((row) => {
+    const customer = maybe(row, "customer_name");
+    const dealId = str(row, "entity_type") === "deal" ? str(row, "entity_id") : null;
+    return {
+      id: str(row, "id"),
+      title: customer ? `Note shared on ${customer}` : "Note shared on your company",
+      detail: clip(str(row, "body")),
+      href: dealId ? `/portal/deals/${dealId}` : "/portal/company",
+      createdAt: str(row, "created_at"),
+      tone: "info" as const,
+    };
+  });
+
+  const placeholders = PARTNER_UPDATE_ACTIONS.map(() => "?").join(", ");
+  const events = getDb()
+    .prepare(
+      `SELECT e.id, e.action, e.note, e.created_at, e.entity_type, e.entity_id, d.customer_name
+       FROM events e
+       LEFT JOIN deals d ON e.entity_type = 'deal' AND d.id = e.entity_id
+       WHERE e.action IN (${placeholders})
+         AND (
+           (e.entity_type = 'partner' AND e.entity_id = ?)
+           OR (e.entity_type = 'deal' AND d.partner_org_id = ?)
+           OR (e.entity_type = 'application' AND e.entity_id IN (SELECT id FROM applications WHERE partner_org_id = ?))
+         )
+       ORDER BY e.created_at DESC
+       LIMIT 12`,
+    )
+    .all(...PARTNER_UPDATE_ACTIONS, partnerOrgId, partnerOrgId, partnerOrgId) as Row[];
+  for (const row of events) {
+    const action = str(row, "action");
+    const customer = maybe(row, "customer_name");
+    const entityType = str(row, "entity_type");
+    const entityId = str(row, "entity_id");
+    history.push({
+      id: str(row, "id"),
+      title: partnerUpdateTitle(action, customer),
+      detail: clip(maybe(row, "note") ?? ""),
+      href: entityType === "deal" ? `/portal/deals/${entityId}` : "/portal/company",
+      createdAt: str(row, "created_at"),
+      tone: partnerUpdateTone(action),
+    });
+  }
+  history.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return [...updates, ...history].slice(0, 8);
+}
+
+function partnerUpdateTitle(action: string, customer: string | null): string {
+  const who = customer ?? "Your organization";
+  const titles: Record<string, string> = {
+    deal_approved: `${who} was approved`,
+    deal_rejected: `${who} was rejected`,
+    deal_lost: `${who} was marked lost`,
+    protection_expired: `${who} protection ended`,
+    revenue_recorded: `Revenue recorded for ${who}`,
+    refund_recorded: `Refund recorded for ${who}`,
+    commission_calculated: `Commission calculated for ${who}`,
+    commission_reversed: `Commission reversed for ${who}`,
+    lifecycle_advanced: "Lifecycle moved forward",
+    lifecycle_override: "Lifecycle gate was overridden",
+    tier_changed: "Tier changed",
+    certification_changed: "Certification changed",
+    status_changed: "Organization status changed",
+    access_revoked: "Sign-in access changed",
+    access_disabled: "A sign-in was turned off",
+    access_enabled: "A sign-in was turned on",
+    agreement_changed: "Agreement status changed",
+    partner_created: "Your organization was created",
+    task_reopened: "An onboarding task was reopened",
+    user_added: "A sign-in was added",
+    application_approved: "Application approved",
+    application_rejected: "Application rejected",
+  };
+  return titles[action] ?? action.replaceAll("_", " ");
+}
+
+function partnerUpdateTone(action: string): PartnerUpdate["tone"] {
+  if (["deal_rejected", "deal_lost", "protection_expired", "refund_recorded", "commission_reversed", "access_revoked", "access_disabled", "application_rejected"].includes(action)) {
+    return "bad";
+  }
+  if (["task_reopened", "lifecycle_override", "status_changed"].includes(action)) return "warn";
+  if (["deal_approved", "revenue_recorded", "application_approved", "partner_created", "access_enabled"].includes(action)) return "good";
+  return "info";
+}
+
+function clip(value: string): string {
+  const text = value.trim();
+  if (text.length <= 140) return text;
+  return `${text.slice(0, 137)}...`;
+}
+
+export function nextQueueItem(skipHref: string): { href: string; title: string } | null {
+  const applications = getDb()
+    .prepare("SELECT id, company_name FROM applications WHERE status = 'in_review' ORDER BY submitted_at ASC")
+    .all() as Row[];
+  for (const row of applications) {
+    const href = `/admin/applications/${str(row, "id")}`;
+    if (href !== skipHref) return { href, title: str(row, "company_name") };
+  }
+  const deals = listDeals({ status: "in_review" }).slice().sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+  for (const deal of deals) {
+    const href = `/admin/deals/${deal.id}`;
+    if (href !== skipHref) return { href, title: deal.customerName };
+  }
+  for (const item of attentionItems()) {
+    if (item.href !== skipHref) return { href: item.href, title: item.title };
+  }
+  return null;
 }
 
 export function attentionItems(): AttentionItem[] {
@@ -2177,9 +2492,10 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
   if (term.length < 2) return [];
   const like = `%${term}%`;
   const hits: SearchHit[] = [];
-  const partnerScope = actor.role === "partner" ? actor.partnerOrgId : null;
+  const staff = isStaff(actor.role);
+  const partnerScope = isPartner(actor.role) ? actor.partnerOrgId : null;
 
-  if (actor.role === "admin") {
+  if (staff) {
     const partners = getDb()
       .prepare(
         `SELECT id, name, domain FROM partner_orgs
@@ -2221,7 +2537,7 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
        ORDER BY created_at DESC LIMIT 8`,
     )
     .all(like, like, like, partnerScope, partnerScope) as Row[];
-  const dealBase = actor.role === "admin" ? "/admin/deals" : "/portal/deals";
+  const dealBase = staff ? "/admin/deals" : "/portal/deals";
   for (const row of deals) {
     hits.push({
       kind: "deal",
@@ -2231,7 +2547,7 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
     });
   }
 
-  const resources = actor.role === "admin"
+  const resources = staff
     ? listResources()
     : visibleResources(getPartner(actor.partnerOrgId!)!);
   for (const resource of resources) {
@@ -2241,7 +2557,7 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
         kind: "resource",
         title: resource.title,
         detail: resource.summary,
-        href: actor.role === "admin" ? `/admin/resources/${resource.id}` : `/portal/resources/${resource.id}`,
+        href: staff ? `/admin/resources/${resource.id}` : `/portal/resources/${resource.id}`,
       });
     }
   }
@@ -2255,13 +2571,13 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
          AND (? = 'admin' OR visibility = 'shared')
        ORDER BY created_at DESC LIMIT 8`,
     )
-    .all(like, partnerScope, partnerScope, actor.role) as Row[];
+    .all(like, partnerScope, partnerScope, staff ? "admin" : "partner") as Row[];
   for (const row of notes) {
     const entityType = str(row, "entity_type");
     const entityId = str(row, "entity_id");
     const href = entityType === "deal"
       ? `${dealBase}/${entityId}`
-      : actor.role === "admin"
+      : staff
         ? `/admin/partners/${entityId}`
         : "/portal/company";
     hits.push({
@@ -2274,28 +2590,72 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
   return hits;
 }
 
-export function updateProgramSettings(
-  input: { referralRateBps: number; protectionDays: number },
+function earnsCommission(attribution: string, rule: TypeRule): boolean {
+  return attribution === "sourced" && rule.rateKind !== "none" && rule.rateBps > 0;
+}
+
+export function updateTypeRule(
+  typeId: string,
+  input: { rateKind: string; rateBps: number; protectionDays: number; protectionApplies: boolean; context: string },
   actor: SessionUser,
 ): Result {
-  if (actor.role !== "admin") return { ok: false, error: "Only Partnerships can change program settings." };
-  if (!Number.isInteger(input.referralRateBps) || input.referralRateBps < 0 || input.referralRateBps > 2500) {
-    return { ok: false, error: "Referral rate must stay between 0% and 25%." };
+  if (!canManageProgram(actor.role)) return { ok: false, error: "Only a Partnerships admin can change program rules." };
+  const known = TYPE_RULE_DEFAULTS.find((rule) => rule.id === typeId);
+  if (!known) return { ok: false, error: "Choose a partner type." };
+  const rateKind = input.rateKind === "referral" || input.rateKind === "revenue_share" || input.rateKind === "none"
+    ? input.rateKind
+    : "";
+  if (!rateKind) return { ok: false, error: "Choose how this type is compensated." };
+  const rateBps = rateKind === "none" ? 0 : input.rateBps;
+  if (!Number.isInteger(rateBps) || rateBps < 0 || rateBps > 2500) {
+    return { ok: false, error: "The rate must stay between 0% and 25%." };
   }
   if (!Number.isInteger(input.protectionDays) || input.protectionDays < 30 || input.protectionDays > 180) {
     return { ok: false, error: "Protection must stay between 30 and 180 days." };
   }
-  getDb()
-    .prepare("UPDATE program_settings SET referral_rate_bps = ?, protection_days = ? WHERE id = 1")
-    .run(input.referralRateBps, input.protectionDays);
+  const context = input.context.trim();
+  if (context.length < 12 || context.length > 500) {
+    return { ok: false, error: "Describe what this partner type needs, in 500 characters or less." };
+  }
+  const db = getDb();
+  db.prepare(
+    `UPDATE type_rules
+     SET rate_kind = ?, rate_bps = ?, protection_days = ?, protection_applies = ?, context = ?
+     WHERE type_id = ?`,
+  ).run(rateKind, rateBps, input.protectionDays, input.protectionApplies ? 1 : 0, context, typeId);
+  if (typeId === "reseller") {
+    db.prepare("UPDATE program_settings SET referral_rate_bps = ?, protection_days = ? WHERE id = 1").run(
+      rateBps,
+      input.protectionDays,
+    );
+  }
+  const title = PARTNER_TYPE_GUIDE.find((type) => type.id === typeId)?.title ?? typeId;
   addEvent({
     entityType: "program",
     entityId: "settings",
     actorUserId: actor.id,
     action: "program_updated",
-    note: `Referral rate ${(input.referralRateBps / 100).toFixed(input.referralRateBps % 100 === 0 ? 0 : 2)}%. Protection ${input.protectionDays} days. Payouts remain off.`,
+    note: `${title}. ${rateKind === "none" ? "No standard rate." : `${(rateBps / 100).toFixed(rateBps % 100 === 0 ? 0 : 2)}% ${rateKind === "revenue_share" ? "revenue share" : "referral"}.`} ${input.protectionApplies ? `Protection ${input.protectionDays} days.` : "No domain protection."} Payouts remain off.`,
   });
   return { ok: true, data: undefined };
+}
+
+export function updateProgramSettings(
+  input: { referralRateBps: number; protectionDays: number },
+  actor: SessionUser,
+): Result {
+  const current = listTypeRules().find((rule) => rule.typeId === "reseller");
+  return updateTypeRule(
+    "reseller",
+    {
+      rateKind: "referral",
+      rateBps: input.referralRateBps,
+      protectionDays: input.protectionDays,
+      protectionApplies: current?.protectionApplies ?? true,
+      context: current?.context ?? TYPE_RULE_DEFAULTS[0].context,
+    },
+    actor,
+  );
 }
 
 export function partnerDealRevenue(dealId: string): { revenueCents: number; commissionCents: number } {

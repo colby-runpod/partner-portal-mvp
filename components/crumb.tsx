@@ -10,6 +10,7 @@ const names: Array<[string, string]> = [
   ["/admin/outcomes", "Outcomes"],
   ["/admin/resources", "Resources"],
   ["/admin/settings", "Settings"],
+  ["/admin/users", "Users"],
   ["/admin/scope", "Scope"],
   ["/admin/search", "Search"],
   ["/admin", "Home"],
@@ -20,6 +21,7 @@ const names: Array<[string, string]> = [
   ["/portal/resources", "Resources"],
   ["/portal/company", "Company"],
   ["/portal/settings", "Settings"],
+  ["/portal/users", "Users"],
   ["/portal/search", "Search"],
   ["/portal", "Home"],
 ];

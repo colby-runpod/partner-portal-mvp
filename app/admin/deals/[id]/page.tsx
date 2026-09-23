@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { addRefund, addRevenue, reviewDeal } from "@/lib/actions";
 import { requireAdmin } from "@/lib/auth";
-import { getDeal, getSettings, listAdmins, listCommissions, listEvents, listNotes, listRevenue, partnerDealRevenue } from "@/lib/domain";
+import { getDeal, getPartner, listAdmins, listCommissions, listEvents, listNotes, listRevenue, partnerDealRevenue, ruleForPartnerType } from "@/lib/domain";
 import { OwnerForm } from "@/components/owner-form";
 import { DealEditForm } from "@/components/deal-edit-form";
 import { DealFacts } from "@/components/deal-facts";
@@ -23,7 +23,7 @@ export default async function DealDetail({ params }: { params: Promise<{ id: str
   const events = listEvents("deal", id);
   const notes = listNotes("deal", id, "admin");
   const canReview = deal.status === "in_review" || deal.status === "submitted" || deal.status === "expired";
-  const settings = getSettings();
+  const rule = ruleForPartnerType(getPartner(deal.partnerOrgId)?.partnerType ?? "referral");
   const admins = listAdmins();
   return (
     <>
@@ -46,7 +46,9 @@ export default async function DealDetail({ params }: { params: Promise<{ id: str
       ) : null}
       {deal.attribution === "influenced" ? (
         <Callout tone="warn" title="Influenced registration">
-          Approval can still protect the domain. It does not create referral commission.
+          {rule.protectionApplies
+            ? "Approval can still protect the domain. It does not create referral commission."
+            : `${rule.title} does not take customer-domain protection, and influenced work does not earn a referral fee.`}
         </Callout>
       ) : null}
       {deal.status === "expired" ? (
@@ -69,6 +71,7 @@ export default async function DealDetail({ params }: { params: Promise<{ id: str
         </section>
         <section className="card">
           <h2>Decision</h2>
+          <p className="muted">{rule.title}. {rule.context}</p>
           {canReview ? (
             <form action={reviewDeal}>
               <input type="hidden" name="id" value={deal.id} />
@@ -81,7 +84,7 @@ export default async function DealDetail({ params }: { params: Promise<{ id: str
               ) : null}
               <div className="form-actions">
                 {deal.conflict ? null : (
-                  <button type="submit" name="decision" value="approved">Approve for {settings.protectionDays} days</button>
+                  <button type="submit" name="decision" value="approved">{rule.protectionApplies ? `Approve for ${rule.protectionDays} days` : "Approve without domain protection"}</button>
                 )}
                 {deal.status !== "expired" ? (
                   <button type="submit" name="decision" value="rejected" className="danger">Reject</button>

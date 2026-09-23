@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { canRegisterDeals, canWriteNotes } from "@/lib/access";
 import { requirePartner } from "@/lib/auth";
 import { getDeal, listNotes, partnerDealRevenue } from "@/lib/domain";
 import { daysUntil, formatWhen, money } from "@/lib/format";
@@ -49,8 +50,9 @@ export default async function PortalDealPage({ params }: { params: Promise<{ id:
         returnTo={`/portal/deals/${deal.id}`}
         allowInternal={false}
         editorId={user.id}
+        canWrite={canWriteNotes(user.role)}
       />
-      {["in_review", "submitted"].includes(deal.status) ? (
+      {canRegisterDeals(user.role) && ["in_review", "submitted"].includes(deal.status) ? (
         <DealEditForm deal={deal} lockIdentity={false} showHubspot={false} />
       ) : null}
     </>

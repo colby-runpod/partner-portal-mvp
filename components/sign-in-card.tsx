@@ -19,13 +19,15 @@ export function SignInCard() {
         <button className="oauth" type="submit" name="provider" value="Google">
           <GoogleIcon />
           Continue with Google
-          <span className="last-used">Last used</span>
+          <span className="not-connected">Not connected</span>
         </button>
         <button className="oauth" type="submit" name="provider" value="Microsoft">
           <MicrosoftIcon />
           Continue with Microsoft
+          <span className="not-connected">Not connected</span>
         </button>
       </form>
+      <p className="oauth-note">Google, Microsoft, and passkey are not connected yet. Use your email.</p>
 
       <div className="or"><span>or</span></div>
 
@@ -58,6 +60,8 @@ export function SignInCard() {
       <p className="signin-foot">
         Don’t have an account?{" "}
         <Link href="/apply">submit your partner application</Link>
+        <br />
+        Already applied? <Link href="/apply/status">check your application</Link>
       </p>
     </section>
   );

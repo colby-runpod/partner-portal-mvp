@@ -43,6 +43,7 @@ export default function ApplyPage() {
           <div className="form-actions">
             <button type="submit">Submit application</button>
             <Link className="button secondary" href="/">Back to sign in</Link>
+            <Link className="button secondary" href="/apply/status">Check an application</Link>
           </div>
         </form>
       </section>

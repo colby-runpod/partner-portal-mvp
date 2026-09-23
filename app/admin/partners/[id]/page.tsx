@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ROLE_LABEL, rolesActorCanAssign } from "@/lib/access";
 import { notFound } from "next/navigation";
 import {
   changeAgreement,
@@ -17,6 +18,7 @@ import {
   saveTask,
   saveUserAccess,
   saveUserProfile,
+  saveUserRole,
   toggleTask,
 } from "@/lib/actions";
 import { requireAdmin } from "@/lib/auth";
@@ -104,7 +106,7 @@ export default async function PartnerDetail({ params }: { params: Promise<{ id: 
                 <input type="hidden" name="taskId" value={task.id} />
                 <input type="hidden" name="orgId" value={partner.id} />
                 <input type="hidden" name="completed" value={task.completedAt ? "0" : "1"} />
-                <span>{task.title}{task.required ? "" : " · optional"}</span>
+                <span>{task.section ? `${task.section} · ` : ""}{task.title}{task.required ? "" : " · optional"}</span>
                 <button className="secondary" type="submit">{task.completedAt ? `Done ${formatWhen(task.completedAt)}` : "Mark done"}</button>
               </form>
             ))}
@@ -211,35 +213,60 @@ export default async function PartnerDetail({ params }: { params: Promise<{ id: 
           </section>
           <section className="card">
             <h2>Portal access</h2>
-            <p className="muted">Each person signs in with their email. This local portal does not store a password.</p>
+            <p className="muted">Each person signs in with their email. The role controls what they can change. This local portal does not store a password.</p>
             {users.length === 0 ? <p className="empty">No portal login for this organization.</p> : null}
-            {users.map((person) => (
-              <form key={person.id} action={saveUserProfile} className="note">
-                <input type="hidden" name="userId" value={person.id} />
-                <input type="hidden" name="returnTo" value={`/admin/partners/${partner.id}`} />
-                <div className="fields">
-                  <label className="field"><span>Name</span><input name="name" defaultValue={person.name} required /></label>
-                  <label className="field"><span>Sign-in email</span><input name="email" type="email" defaultValue={person.email} required /></label>
-                </div>
-                <div className="row">
-                  <button className="secondary" type="submit">Update person</button>
-                  <button className="secondary" type="submit" formAction={saveUserAccess} name="active" value={person.active ? "0" : "1"}>
-                    {person.active ? "Turn sign-in off" : "Turn sign-in on"}
-                  </button>
-                </div>
-                <p className="muted">{person.active ? "Can sign in." : "Sign-in is off. Their history stays."}</p>
-              </form>
-            ))}
+            {users.map((person) => {
+              const choices = rolesActorCanAssign(actor.role, "partner");
+              return (
+              <div key={person.id} className="note">
+                <form action={saveUserProfile}>
+                  <input type="hidden" name="userId" value={person.id} />
+                  <input type="hidden" name="returnTo" value={`/admin/partners/${partner.id}`} />
+                  <div className="fields">
+                    <label className="field"><span>Name</span><input name="name" defaultValue={person.name} required /></label>
+                    <label className="field"><span>Sign-in email</span><input name="email" type="email" defaultValue={person.email} required /></label>
+                  </div>
+                  <div className="row">
+                    <button className="secondary" type="submit">Update person</button>
+                    <button className="secondary" type="submit" formAction={saveUserAccess} name="active" value={person.active ? "0" : "1"}>
+                      {person.active ? "Turn sign-in off" : "Turn sign-in on"}
+                    </button>
+                  </div>
+                  <p className="muted">{ROLE_LABEL[person.role]}. {person.active ? "Can sign in." : "Sign-in is off. Their history stays."}</p>
+                </form>
+                {choices.includes(person.role) ? (
+                  <form action={saveUserRole}>
+                    <input type="hidden" name="userId" value={person.id} />
+                    <input type="hidden" name="returnTo" value={`/admin/partners/${partner.id}`} />
+                    <label className="field">
+                      <span>Role</span>
+                      <select name="role" defaultValue={person.role}>
+                        {choices.map((role) => <option key={role} value={role}>{ROLE_LABEL[role]}</option>)}
+                      </select>
+                    </label>
+                    <button className="secondary" type="submit">Save role</button>
+                  </form>
+                ) : (
+                  <p className="muted">A Partnerships admin changes a company admin role.</p>
+                )}
+              </div>
+              );
+            })}
             {partner.status === "offboarded" ? null : (
               <form action={savePortalUser}>
-                <input type="hidden" name="role" value="partner" />
                 <input type="hidden" name="partnerOrgId" value={partner.id} />
                 <input type="hidden" name="returnTo" value={`/admin/partners/${partner.id}`} />
                 <h2>Add a person</h2>
                 <div className="fields">
                   <label className="field"><span>Name</span><input name="name" required /></label>
                   <label className="field"><span>Title</span><input name="title" required /></label>
-                  <label className="field wide"><span>Email</span><input name="email" type="email" required /></label>
+                  <label className="field"><span>Email</span><input name="email" type="email" required /></label>
+                  <label className="field">
+                    <span>Role</span>
+                    <select name="role" defaultValue="partner_member">
+                      {rolesActorCanAssign(actor.role, "partner").map((role) => <option key={role} value={role}>{ROLE_LABEL[role]}</option>)}
+                    </select>
+                  </label>
                 </div>
                 <button type="submit">Add sign-in</button>
               </form>

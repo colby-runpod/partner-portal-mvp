@@ -1,12 +1,11 @@
 import Link from "next/link";
-import { getSettings, listCommissions, listRevenue, reconcile } from "@/lib/domain";
-import { formatWhen, money, rateLabel } from "@/lib/format";
+import { listCommissions, listRevenue, reconcile } from "@/lib/domain";
+import { formatWhen, money } from "@/lib/format";
 import { Badge, PageHeader } from "@/components/ui";
 
 export const metadata = { title: "Outcomes" };
 
 export default function OutcomesPage() {
-  const settings = getSettings();
   const check = reconcile();
   const revenue = listRevenue();
   const commissions = listCommissions();
@@ -15,16 +14,16 @@ export default function OutcomesPage() {
       <PageHeader
         kicker="LP-04 · IR-03"
         title="Attributable outcomes"
-        lede="Each revenue event belongs to one partner. Sourced referral commission is calculated for verification. Payouts are off."
+        lede="Each revenue event belongs to one partner. Commission follows that partner’s type rule and stays in verification. Payouts are off."
       />
       <div className={`callout ${check.ok ? "good" : "bad"}`}>
         <strong>{check.ok ? "Reconciliation passed" : "Reconciliation needs attention"}</strong>
         <p>
-          {check.sourcedRevenueEvents} sourced revenue events and {check.commissionLines} commission lines.
+          {check.sourcedRevenueEvents} commission-eligible events and {check.commissionLines} commission lines.
           Influenced commission lines: {check.influencedRevenueWithCommission}.
           Overlapping protections: {check.overlappingProtections.length ? check.overlappingProtections.join(", ") : "none"}.
           Payouts {check.payoutsEnabled ? "enabled" : "disabled"}.
-          Net revenue {money(check.netRevenueCents)} · net commission {money(check.netCommissionCents)} at {rateLabel(settings.referralRateBps)}.
+          Net revenue {money(check.netRevenueCents)} · net commission {money(check.netCommissionCents)}. Rates follow the partner type.
         </p>
       </div>
       <div className="split even">
@@ -59,7 +58,7 @@ export default function OutcomesPage() {
               <tbody>
                 {commissions.map((line) => (
                   <tr key={line.id}>
-                    <td>{line.partnerName}<div className="muted">{line.customerName}</div></td>
+                    <td>{line.partnerName}<div className="muted"><Link href={`/admin/deals/${line.dealId}`}>{line.customerName}</Link></div></td>
                     <td><Badge value={line.status} /></td>
                     <td>{money(line.amountCents)}</td>
                   </tr>

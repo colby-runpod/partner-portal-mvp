@@ -1,19 +1,42 @@
+import { canRegisterDeals } from "@/lib/access";
 import { createDeal } from "@/lib/actions";
-import { getSettings } from "@/lib/domain";
+import { requirePartner } from "@/lib/auth";
+import { getPartner, ruleForPartnerType } from "@/lib/domain";
 import { label, rateLabel } from "@/lib/format";
 import { PRODUCT_INTERESTS, RELATIONSHIPS } from "@/lib/types";
 import { PageHeader } from "@/components/ui";
 
 export const metadata = { title: "Register a deal" };
 
-export default function NewDealPage() {
-  const settings = getSettings();
+export default async function NewDealPage() {
+  const user = await requirePartner();
+  const partner = getPartner(user.partnerOrgId!);
+  const rule = ruleForPartnerType(partner?.partnerType ?? "referral");
+  const compensation = rule.rateKind === "none" || rule.rateBps === 0
+    ? "This partner type has no standard commission rate."
+    : rule.rateKind === "revenue_share"
+      ? `Sourced usage can be verified as ${rateLabel(rule.rateBps)} revenue share.`
+      : `Sourced revenue is verified at ${rateLabel(rule.rateBps)}.`;
+  const protection = rule.protectionApplies
+    ? `An approval holds the customer domain for ${rule.protectionDays} days.`
+    : "This partner type does not take customer-domain protection.";
+  if (!canRegisterDeals(user.role)) {
+    return (
+      <>
+        <PageHeader
+          kicker="DP-01"
+          title="Register a deal"
+          lede="A company admin or member submits a customer. You can follow the review from Deals."
+        />
+      </>
+    );
+  }
   return (
     <>
       <PageHeader
         kicker="DP-01"
         title="Register a deal"
-        lede={`An approval holds the customer domain for ${settings.protectionDays} days. Sourced revenue is verified at ${rateLabel(settings.referralRateBps)}. Influenced deals earn no referral commission. Nothing on this form is paid out.`}
+        lede={`${protection} ${compensation} Influenced deals earn no referral commission. Nothing on this form is paid out.`}
       />
       <section className="card">
         <form action={createDeal}>

@@ -50,6 +50,7 @@ export default async function ApplicationDetail({
         <section className="card">
           <h2>Submission</h2>
           <dl className="kv">
+            <dt>Reference</dt><dd className="mono">{application.referenceCode || "—"}<div className="muted">The applicant uses this code with their contact email to check status.</div></dd>
             <dt>Contact</dt><dd>{application.contactName} · {application.contactEmail}</dd>
             <dt>Type</dt><dd>{label(application.partnerType)}</dd>
             <dt>Motion</dt><dd>{label(application.motion)}</dd>
