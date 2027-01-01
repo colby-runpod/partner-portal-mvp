@@ -39,8 +39,8 @@ export default async function ApplicationDetail({
         <Callout tone="warn" title="Not queued">{application.decisionReason}</Callout>
       ) : null}
       {application.status === "coexistence_review" ? (
-        <Callout tone="info" title="PartnerStack coexistence">
-          Link-based affiliate applications stay with the incumbent program. This record is a review note, not an enrollment.
+        <Callout tone="info" title="Saved without enrollment">
+          This record was saved and was not enrolled.
         </Callout>
       ) : null}
       {application.status === "deferred" ? (
@@ -69,16 +69,17 @@ export default async function ApplicationDetail({
         </section>
         <section className="card">
           <h2>Decision</h2>
-          {application.status === "in_review" ? (
+          {application.status === "in_review" || application.status === "needs_info" ? (
             <form action={reviewApplication}>
               <input type="hidden" name="id" value={application.id} />
               <label className="field">
                 <span>Note</span>
-                <textarea name="reason" placeholder="Required for rejection" />
+                <textarea name="reason" placeholder="Required to ask for more information or to decline" />
               </label>
               <div className="form-actions">
-                <button name="decision" value="approved" type="submit">Approve and create partner</button>
-                <button name="decision" value="rejected" className="danger" type="submit">Reject</button>
+                <button name="decision" value="approved" type="submit">Accept and create partner</button>
+                <button name="decision" value="needs_info" className="secondary" type="submit">Ask for more information</button>
+                <button name="decision" value="rejected" className="danger" type="submit">Decline</button>
               </div>
             </form>
           ) : ["deferred", "coexistence_review", "incomplete", "duplicate"].includes(application.status) ? (

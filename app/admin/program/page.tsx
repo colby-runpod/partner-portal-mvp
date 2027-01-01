@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
 
-export default function ProgramPage() {
-  redirect("/admin/settings");
+export default function ProgramRedirect() {
+  redirect("/admin");
 }

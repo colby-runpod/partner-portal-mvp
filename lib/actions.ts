@@ -118,7 +118,7 @@ export async function submitApplication(formData: FormData) {
     duplicate: "Recorded as a duplicate. A second organization was not created.",
     deferred: "Recorded and parked. This motion is outside the initial non-link referral workflow.",
     coexistence_review:
-      "Recorded for PartnerStack coexistence review. Link-based affiliates are not enrolled here.",
+      "Recorded and not enrolled.",
   };
   const email = read(formData, "contactEmail").trim().toLowerCase();
   const params = new URLSearchParams({
@@ -131,19 +131,22 @@ export async function submitApplication(formData: FormData) {
 export async function reviewApplication(formData: FormData) {
   const actor = await requireAdmin();
   const id = read(formData, "id");
-  const decision = read(formData, "decision") as "approved" | "rejected" | "closed";
+  const decision = read(formData, "decision") as "approved" | "rejected" | "closed" | "needs_info";
   const result = decideApplication(id, decision, read(formData, "reason"), actor);
   if (!result.ok) go(`/admin/applications/${id}`, result.error, "error");
+  if (decision === "needs_info") {
+    go(`/admin/applications/${id}`, "Asked for more information. The applicant can see the reason with their reference code.");
+  }
   if (result.data.partnerOrgId) {
     const next = nextQueueItem(`/admin/applications/${id}`);
     go(
       `/admin/partners/${result.data.partnerOrgId}`,
       next
-        ? `Application approved. Partner organization created. Next in the queue: ${next.title}.`
-        : "Application approved. Partner organization created.",
+        ? `Application accepted. Partner organization created. Sign-in email: check the partner record. Next in the queue: ${next.title}.`
+        : "Application accepted. Partner organization created.",
     );
   }
-  openNext(`/admin/applications/${id}`, decision === "rejected" ? "Application rejected." : "Application closed.");
+  openNext(`/admin/applications/${id}`, decision === "rejected" ? "Application declined." : "Application closed.");
 }
 
 export async function moveLifecycle(formData: FormData) {

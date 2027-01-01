@@ -7,6 +7,7 @@ import path from "node:path";
 type GlobalDb = { prmDb?: DatabaseSync; prmDbPath?: string };
 
 const globalForDb = globalThis as typeof globalThis & GlobalDb;
+const EVAL_SEED = "2027-01-01-eval";
 
 export function dbFilePath(): string {
   return process.env.PRM_DB_PATH ?? path.join(process.cwd(), "data", "prm.db");
@@ -35,7 +36,11 @@ export function getDb(): DatabaseSync {
   ensureApplicationCodes(db);
   ensureOnboardingCatalog(db);
   ensureTypeRules(db);
+  seedIfEmpty(db);
   ensureAccessRoles(db);
+  ensureOnboardingCatalog(db);
+  ensureEvalSeed(db);
+  ensureApplicationCodes(db);
   globalForDb.prmDb = db;
   globalForDb.prmDbPath = file;
   return db;
@@ -97,7 +102,8 @@ function migrate(db: DatabaseSync) {
       duplicate_of_partner_id TEXT,
       submitted_at TEXT,
       decided_at TEXT,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      reference_code TEXT
     );
     CREATE TABLE IF NOT EXISTS deals (
       id TEXT PRIMARY KEY,
@@ -172,7 +178,10 @@ function migrate(db: DatabaseSync) {
       title TEXT NOT NULL,
       required INTEGER NOT NULL,
       sort_order INTEGER NOT NULL,
-      completed_at TEXT
+      completed_at TEXT,
+      step_key TEXT,
+      section TEXT,
+      detail TEXT
     );
     CREATE TABLE IF NOT EXISTS lifecycle_overrides (
       id TEXT PRIMARY KEY,
@@ -217,9 +226,31 @@ function migrate(db: DatabaseSync) {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_resource_view_once ON resource_views(resource_id, user_id);
   `);
 
+}
+
+function seedIfEmpty(db: DatabaseSync) {
   const users = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
   if (users.count === 0) seed(db);
-  ensureDemoRecords(db);
+}
+
+function ensureEvalSeed(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'seed_version'").get() as { value: string } | undefined;
+  if (row?.value === EVAL_SEED) return;
+  db.exec("PRAGMA foreign_keys = OFF;");
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>;
+  for (const table of tables) db.exec(`DROP TABLE IF EXISTS ${table.name}`);
+  db.exec("PRAGMA foreign_keys = ON;");
+  migrate(db);
+  ensureDealColumns(db);
+  ensureApplicationCodes(db);
+  ensureOnboardingCatalog(db);
+  ensureTypeRules(db);
+  seedIfEmpty(db);
+  ensureAccessRoles(db);
+  ensureOnboardingCatalog(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('seed_version', ?)").run(EVAL_SEED);
 }
 
 export function addEvent(input: {
@@ -295,7 +326,7 @@ function ensureAccessRoles(db: DatabaseSync) {
     `INSERT OR IGNORE INTO users (id, name, email, role, partner_org_id, active, created_at)
      VALUES (?, ?, ?, ?, ?, 1, ?)`,
   );
-  const at = "2026-09-20T15:00:00.000Z";
+  const at = new Date().toISOString();
   insertUser.run("user_morgan", "Morgan Ellis", "morgan@runpod.example", "partnerships_reviewer", null, at);
   insertUser.run("user_nia", "Nia Brooks", "nia@lumen.example", "partner_member", "org_lumen", at);
   insertUser.run("user_devon", "Devon Cho", "devon@lumen.example", "partner_viewer", "org_lumen", at);
@@ -325,8 +356,8 @@ function ensureTypeRules(db: DatabaseSync) {
      VALUES (?, ?, ?, ?, ?, ?)`,
   );
   for (const rule of TYPE_RULE_DEFAULTS) {
-    const rate = rule.id === "reseller" && global ? global.referral_rate_bps : rule.rateBps;
-    const days = rule.id === "reseller" && global ? global.protection_days : rule.protectionDays;
+    const rate = rule.id === "referral" && global ? global.referral_rate_bps : rule.rateBps;
+    const days = rule.id === "referral" && global ? global.protection_days : rule.protectionDays;
     insert.run(rule.id, rule.rateKind, rate, days, rule.protectionApplies ? 1 : 0, rule.context);
   }
   db.prepare("UPDATE resources SET body = ? WHERE id = 'res_deals' AND body LIKE '%90 days%'").run(
@@ -375,71 +406,27 @@ function ensureOnboardingCatalog(db: DatabaseSync) {
   for (const step of ONBOARDING_STEPS) refresh.run(step.section, step.title, step.detail, step.key);
 }
 
-function ensureDemoRecords(db: DatabaseSync) {
-  db.prepare(
-    `INSERT OR IGNORE INTO deals (
-      id, partner_org_id, customer_name, customer_domain, title, estimated_value_cents,
-      currency, attribution, status, protection_expires_at, owner_user_id, decision_reason,
-      hubspot_deal_id, submitted_at, decided_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'USD', 'sourced', 'approved', ?, 'user_colby', ?, NULL, ?, ?, ?)`,
-  ).run(
-    "deal_cedar",
-    "org_lumen",
-    "Cedar Imaging",
-    "cedar.example",
-    "Render farm expansion",
-    900_000,
-    "2026-10-05T00:00:00.000Z",
-    "Protection granted. Window closes Oct 5, 2026.",
-    "2026-09-14T15:00:00.000Z",
-    "2026-09-15T15:00:00.000Z",
-    "2026-09-14T15:00:00.000Z",
-  );
-  const insertNote = db.prepare(
-    `INSERT OR IGNORE INTO notes (
-      id, entity_type, entity_id, partner_org_id, visibility, body, author_user_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  insertNote.run(
-    "note_lumen_health",
-    "partner",
-    "org_lumen",
-    "org_lumen",
-    "internal",
-    "Health is Watch because two required onboarding tasks are still open and the agreement review is Oct 6.",
-    "user_colby",
-    "2026-09-18T16:00:00.000Z",
-  );
-  insertNote.run(
-    "note_acme_shared",
-    "deal",
-    "deal_acme",
-    "org_northstar",
-    "shared",
-    "Customer asked for a capacity plan before the protection window ends.",
-    "user_colby",
-    "2026-09-17T16:00:00.000Z",
-  );
-  insertNote.run(
-    "note_conflict_internal",
-    "deal",
-    "deal_conflict",
-    "org_lumen",
-    "internal",
-    "Do not approve while Northstar holds acme.example.",
-    "user_colby",
-    "2026-09-18T16:30:00.000Z",
-  );
+function daysFromNow(days: number): string {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString();
+}
+
+function dayFromNow(days: number): string {
+  return daysFromNow(days).slice(0, 10);
 }
 
 function seed(db: DatabaseSync) {
-  const at = "2026-09-01T15:00:00.000Z";
+  const at = daysFromNow(-20);
   const insertUser = db.prepare(
     `INSERT INTO users (id, name, email, role, partner_org_id, active, created_at)
      VALUES (?, ?, ?, ?, ?, 1, ?)`,
   );
   insertUser.run("user_colby", "Colby", "colby@runpod.example", "partnerships_admin", null, at);
+  insertUser.run("user_morgan", "Morgan Ellis", "morgan@runpod.example", "partnerships_reviewer", null, at);
   insertUser.run("user_lumen", "Avery Quinn", "avery@lumen.example", "partner_admin", "org_lumen", at);
+  insertUser.run("user_nia", "Nia Brooks", "nia@lumen.example", "partner_member", "org_lumen", at);
+  insertUser.run("user_devon", "Devon Cho", "devon@lumen.example", "partner_viewer", "org_lumen", at);
   insertUser.run(
     "user_northstar",
     "Jordan Hale",
@@ -464,31 +451,33 @@ function seed(db: DatabaseSync) {
     "registered",
     "none",
     "signed",
-    "2026-10-06",
-    "watch",
+    dayFromNow(120),
+    "healthy",
     null,
-    "2026-08-12T15:00:00.000Z",
-    "2026-09-18T15:00:00.000Z",
+    daysFromNow(-18),
+    daysFromNow(-2),
   );
   insertOrg.run(
     "org_northstar",
     "Northstar Compute",
     "northstar.example",
     "performing",
-    "preferred",
-    "referral_certified",
+    "registered",
+    "none",
     "signed",
-    "2027-03-01",
+    dayFromNow(180),
     "healthy",
-    "HS-10442",
-    "2026-06-02T15:00:00.000Z",
-    "2026-09-04T15:00:00.000Z",
+    null,
+    daysFromNow(-40),
+    daysFromNow(-4),
   );
 
   const insertContact = db.prepare(
     `INSERT INTO contacts (id, partner_org_id, name, email, title) VALUES (?, ?, ?, ?, ?)`,
   );
   insertContact.run("con_lumen", "org_lumen", "Avery Quinn", "avery@lumen.example", "Partner manager");
+  insertContact.run("con_nia", "org_lumen", "Nia Brooks", "nia@lumen.example", "Partner manager");
+  insertContact.run("con_devon", "org_lumen", "Devon Cho", "devon@lumen.example", "Finance");
   insertContact.run(
     "con_northstar",
     "org_northstar",
@@ -499,13 +488,14 @@ function seed(db: DatabaseSync) {
 
   const insertApp = db.prepare(
     `INSERT INTO applications (
-      id, company_name, domain, contact_name, contact_email, partner_type, motion, country,
+      id, reference_code, company_name, domain, contact_name, contact_email, partner_type, motion, country,
       use_case, expected_monthly_referrals, status, decision_reason, owner_user_id,
       agreement_status, partner_org_id, duplicate_of_partner_id, submitted_at, decided_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   insertApp.run(
     "app_lumen",
+    "LUMN-4K2P",
     "Lumen Referral Co",
     "lumen.example",
     "Avery Quinn",
@@ -516,17 +506,18 @@ function seed(db: DatabaseSync) {
     "Introduce GPU workloads from independent software consultants.",
     8,
     "approved",
-    "Qualified for the non-link referral motion.",
+    "Qualified for the referral path.",
     "user_colby",
     "signed",
     "org_lumen",
     null,
-    "2026-08-10T15:00:00.000Z",
-    "2026-08-12T15:00:00.000Z",
-    "2026-08-10T15:00:00.000Z",
+    daysFromNow(-18),
+    daysFromNow(-16),
+    daysFromNow(-18),
   );
   insertApp.run(
     "app_northstar",
+    "NRTH-8M3Q",
     "Northstar Compute",
     "northstar.example",
     "Jordan Hale",
@@ -537,17 +528,18 @@ function seed(db: DatabaseSync) {
     "Refer ML platform teams that need on-demand GPU capacity.",
     15,
     "approved",
-    "Qualified. Preferred tier was applied later from performance evidence.",
+    "Qualified for the referral path.",
     "user_colby",
     "signed",
     "org_northstar",
     null,
-    "2026-05-28T15:00:00.000Z",
-    "2026-06-02T15:00:00.000Z",
-    "2026-05-28T15:00:00.000Z",
+    daysFromNow(-40),
+    daysFromNow(-38),
+    daysFromNow(-40),
   );
   insertApp.run(
     "app_harbor",
+    "HARB-7K2M",
     "Harbor ML",
     "harbor.example",
     "Riley Cho",
@@ -563,12 +555,13 @@ function seed(db: DatabaseSync) {
     "none",
     null,
     null,
-    "2026-09-20T15:00:00.000Z",
+    daysFromNow(-1),
     null,
-    "2026-09-20T15:00:00.000Z",
+    daysFromNow(-1),
   );
   insertApp.run(
     "app_incomplete",
+    "INC0-9Q4T",
     "Incomplete Labs",
     "incomplete.example",
     "Sam Ortiz",
@@ -584,12 +577,13 @@ function seed(db: DatabaseSync) {
     "none",
     null,
     null,
-    "2026-09-19T15:00:00.000Z",
+    daysFromNow(-2),
     null,
-    "2026-09-19T15:00:00.000Z",
+    daysFromNow(-2),
   );
   insertApp.run(
     "app_duplicate",
+    "DUPL-3N8R",
     "Lumen Referral Co",
     "lumen.example",
     "Avery Quinn",
@@ -605,17 +599,19 @@ function seed(db: DatabaseSync) {
     "none",
     null,
     "org_lumen",
-    "2026-09-21T15:00:00.000Z",
-    "2026-09-21T15:00:00.000Z",
-    "2026-09-21T15:00:00.000Z",
+    daysFromNow(-1),
+    daysFromNow(-1),
+    daysFromNow(-1),
   );
 
   const insertDeal = db.prepare(
     `INSERT INTO deals (
       id, partner_org_id, customer_name, customer_domain, title, estimated_value_cents,
       currency, attribution, status, protection_expires_at, owner_user_id, decision_reason,
-      hubspot_deal_id, submitted_at, decided_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      hubspot_deal_id, customer_contact_name, customer_contact_email, country, use_case,
+      expected_close_on, relationship, existing_customer, product_interest,
+      submitted_at, decided_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   insertDeal.run(
     "deal_acme",
@@ -626,64 +622,20 @@ function seed(db: DatabaseSync) {
     4_000_000,
     "sourced",
     "approved",
-    "2026-12-15T00:00:00.000Z",
+    daysFromNow(80),
     "user_colby",
     "Eligible new logo. Protection granted.",
-    "HS-D-8831",
-    "2026-09-10T15:00:00.000Z",
-    "2026-09-16T15:00:00.000Z",
-    "2026-09-10T15:00:00.000Z",
-  );
-  insertDeal.run(
-    "deal_brightline",
-    "org_northstar",
-    "Brightline Health",
-    "brightline.example",
-    "Inference expansion",
-    1_840_000,
-    "sourced",
-    "won",
-    null,
-    "user_colby",
-    "Closed won. Revenue recognized in billing reference bill_8f21.",
-    "HS-D-7702",
-    "2026-07-08T15:00:00.000Z",
-    "2026-08-02T15:00:00.000Z",
-    "2026-07-08T15:00:00.000Z",
-  );
-  insertDeal.run(
-    "deal_orbit",
-    "org_northstar",
-    "Orbit Labs",
-    "orbit.example",
-    "Influenced expansion of an existing account",
-    1_500_000,
-    "influenced",
-    "approved",
-    "2026-11-30T00:00:00.000Z",
-    "user_colby",
-    "Partner influenced an opportunity owned by Runpod direct. No referral commission.",
-    null,
-    "2026-09-05T15:00:00.000Z",
-    "2026-09-08T15:00:00.000Z",
-    "2026-09-05T15:00:00.000Z",
-  );
-  insertDeal.run(
-    "deal_kite",
-    "org_northstar",
-    "Kite Analytics",
-    "kite.example",
-    "Batch training pilot",
-    2_200_000,
-    "sourced",
-    "approved",
-    "2026-07-30T00:00:00.000Z",
-    "user_colby",
-    "Protection window has ended.",
-    null,
-    "2026-04-20T15:00:00.000Z",
-    "2026-05-01T15:00:00.000Z",
-    "2026-04-20T15:00:00.000Z",
+    "Priya Shah",
+    "priya@acme.example",
+    "United States",
+    "Simulation training that needs a short GPU burst before a customer demo.",
+    dayFromNow(45),
+    "new_introduction",
+    "no",
+    "gpu_cloud",
+    daysFromNow(-10),
+    daysFromNow(-8),
+    daysFromNow(-10),
   );
   insertDeal.run(
     "deal_conflict",
@@ -697,169 +649,126 @@ function seed(db: DatabaseSync) {
     null,
     "user_colby",
     null,
+    "Avery Quinn",
+    "avery@lumen.example",
+    "United States",
+    "Lumen introduced Acme for a second simulation cluster and needs a registration decision.",
+    dayFromNow(40),
+    "new_introduction",
+    "no",
+    "gpu_cloud",
+    daysFromNow(-2),
     null,
-    "2026-09-18T15:00:00.000Z",
-    null,
-    "2026-09-18T15:00:00.000Z",
+    daysFromNow(-2),
   );
   insertDeal.run(
-    "deal_rejected",
+    "deal_existing",
     "org_lumen",
-    "Runpod Direct Sample",
-    "direct.example",
-    "Registration of an existing direct customer",
-    500_000,
-    "sourced",
-    "rejected",
+    "Ridge Analytics",
+    "ridge.example",
+    "Registration of an existing Runpod customer",
+    1_200_000,
+    "influenced",
+    "in_review",
     null,
     "user_colby",
-    "Customer is an existing Runpod direct account and is not eligible for partner protection.",
     null,
-    "2026-09-12T15:00:00.000Z",
-    "2026-09-13T15:00:00.000Z",
-    "2026-09-12T15:00:00.000Z",
-  );
-
-  db.prepare(
-    `INSERT INTO revenue_events (id, deal_id, partner_org_id, kind, amount_cents, occurred_at, external_ref, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    "rev_brightline",
-    "deal_brightline",
-    "org_northstar",
-    "revenue",
-    1_840_000,
-    "2026-08-02T00:00:00.000Z",
-    "bill_8f21",
-    "2026-08-02T15:00:00.000Z",
-  );
-  db.prepare(
-    `INSERT INTO revenue_events (id, deal_id, partner_org_id, kind, amount_cents, occurred_at, external_ref, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    "rev_brightline_refund",
-    "deal_brightline",
-    "org_northstar",
-    "refund",
-    -240_000,
-    "2026-09-04T00:00:00.000Z",
-    "refund_8f21",
-    "2026-09-04T15:00:00.000Z",
-  );
-  const insertCommission = db.prepare(
-    `INSERT INTO commission_lines (
-      id, revenue_event_id, deal_id, partner_org_id, rate_bps, amount_cents, status, note, created_at
-    ) VALUES (?, ?, ?, ?, 1000, ?, ?, ?, ?)`,
-  );
-  insertCommission.run(
-    "com_brightline",
-    "rev_brightline",
-    "deal_brightline",
-    "org_northstar",
-    184_000,
-    "pending_verification",
-    "Verification only. Live payout is excluded from this MVP.",
-    "2026-08-02T15:00:00.000Z",
-  );
-  insertCommission.run(
-    "com_brightline_refund",
-    "rev_brightline_refund",
-    "deal_brightline",
-    "org_northstar",
-    -24_000,
-    "reversed",
-    "Refund reversed the unremitted commission. No payout was sent.",
-    "2026-09-04T15:00:00.000Z",
+    "Morgan Blake",
+    "morgan@ridge.example",
+    "United States",
+    "Ridge already buys GPU cloud from Runpod and asked Lumen to help expand the account.",
+    dayFromNow(30),
+    "existing_customer_of_partner",
+    "yes",
+    "gpu_cloud",
+    daysFromNow(-1),
+    null,
+    daysFromNow(-1),
   );
 
   const insertTask = db.prepare(
-    `INSERT INTO onboarding_tasks (id, partner_org_id, title, required, sort_order, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO onboarding_tasks (id, partner_org_id, title, required, sort_order, completed_at, step_key, section, detail)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  const lumenTasks: Array<[string, string, number, string | null]> = [
-    ["task_lumen_1", "Confirm company profile", 1, "2026-08-14T15:00:00.000Z"],
-    ["task_lumen_2", "Acknowledge program terms", 1, "2026-08-18T15:00:00.000Z"],
-    ["task_lumen_3", "Complete deal registration walkthrough", 1, null],
-    ["task_lumen_4", "Submit first eligible referral", 1, null],
-  ];
-  lumenTasks.forEach(([id, title, required, completed], index) => {
-    insertTask.run(id, "org_lumen", title, required, index + 1, completed);
-  });
-  const northstarTasks = [
-    "Confirm company profile",
-    "Acknowledge program terms",
-    "Complete deal registration walkthrough",
-    "Submit first eligible referral",
-  ];
-  northstarTasks.forEach((title, index) => {
+  ONBOARDING_STEPS.forEach((step, index) => {
     insertTask.run(
-      `task_northstar_${index + 1}`,
-      "org_northstar",
-      title,
-      1,
+      `task_lumen_${step.key}`,
+      "org_lumen",
+      step.title,
+      step.required ? 1 : 0,
       index + 1,
-      "2026-06-20T15:00:00.000Z",
+      index === 0 ? daysFromNow(-12) : null,
+      step.key,
+      step.section,
+      step.detail,
+    );
+    insertTask.run(
+      `task_northstar_${step.key}`,
+      "org_northstar",
+      step.title,
+      step.required ? 1 : 0,
+      index + 1,
+      daysFromNow(-30),
+      step.key,
+      step.section,
+      step.detail,
     );
   });
 
-  const insertResource = db.prepare(
-    `INSERT INTO resources (
-      id, title, summary, body, partner_types, min_tier, min_lifecycle, version, owner_name, review_date, published
-    ) VALUES (?, ?, ?, ?, 'referral', ?, ?, 1, 'Colby', '2026-12-01', 1)`,
-  );
-  insertResource.run(
-    "res_guide",
-    "Non-link referral program guide",
-    "Who the motion is for, what Runpod owns, and what the partner owns.",
-    "Partners introduce customers without a tracked affiliate link. Runpod qualifies the customer, owns the commercial close, and attributes sourced pipeline back to the partner. Link-based affiliates stay in PartnerStack and are not enrolled here.",
-    "registered",
-    "qualified",
-  );
-  insertResource.run(
-    "res_deals",
-    "Deal registration rules",
-    "How protection, conflicts, and expiry work for a non-link referral.",
-    "Register the customer domain before active selling. Protection length and commission follow the partner type rule. A second partner cannot receive protection on the same domain while that window is open. Types with domain protection off do not hold the domain. Expired protection can be registered again. Existing Runpod direct customers are not eligible.",
-    "registered",
-    "onboarding",
-  );
-  insertResource.run(
-    "res_preferred",
-    "Preferred partner brief",
-    "Additional visibility for Preferred and Strategic partners.",
-    "Preferred partners receive earlier roadmap notes and a named partnerships owner for quarterly reviews. This resource is not part of the Registered onboarding path. Tier does not change certification status.",
-    "preferred",
-    "activated",
-  );
-  insertResource.run(
-    "res_onboarding",
-    "Onboarding checklist",
-    "The four required steps before a partner is activated.",
-    "Activation requires a signed agreement and every required checklist item. Certification is recorded separately and is not granted by finishing this list.",
-    "registered",
-    "agreement",
-  );
-
   db.prepare(
     `INSERT INTO program_settings (id, referral_rate_bps, protection_days, payouts_enabled)
-     VALUES (1, 1000, 90, 0)`,
+     VALUES (1, 0, 90, 0)`,
   ).run();
+
+  const insertNote = db.prepare(
+    `INSERT INTO notes (
+      id, entity_type, entity_id, partner_org_id, visibility, body, author_user_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  insertNote.run(
+    "note_acme_shared",
+    "deal",
+    "deal_acme",
+    "org_northstar",
+    "shared",
+    "Customer asked for a capacity plan before the protection window ends.",
+    "user_colby",
+    daysFromNow(-6),
+  );
+  insertNote.run(
+    "note_conflict_internal",
+    "deal",
+    "deal_conflict",
+    "org_lumen",
+    "internal",
+    "Do not approve while Northstar Compute holds acme.example.",
+    "user_colby",
+    daysFromNow(-2),
+  );
+  insertNote.run(
+    "note_existing_internal",
+    "deal",
+    "deal_existing",
+    "org_lumen",
+    "internal",
+    "Ridge Analytics is an existing Runpod customer. Decline partner protection and keep the Sales owner.",
+    "user_colby",
+    daysFromNow(-1),
+  );
 
   const insertEvent = db.prepare(
     `INSERT INTO events (id, entity_type, entity_id, actor_user_id, action, note, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const events: Array<[string, string, string, string | null, string, string, string]> = [
-    ["ev1", "application", "app_harbor", "user_colby", "application_submitted", "Queued for qualification.", "2026-09-20T15:00:00.000Z"],
-    ["ev2", "application", "app_duplicate", "user_colby", "application_duplicate", "Matched existing partner Lumen Referral Co.", "2026-09-21T15:04:00.000Z"],
-    ["ev3", "application", "app_incomplete", null, "application_incomplete", "Missing use case and expected monthly referrals.", "2026-09-19T15:00:00.000Z"],
-    ["ev4", "deal", "deal_conflict", "user_lumen", "deal_submitted", "Customer domain matches an active protection held by Northstar Compute.", "2026-09-18T15:00:00.000Z"],
-    ["ev5", "deal", "deal_acme", "user_colby", "deal_approved", "Protection through Dec 15, 2026.", "2026-09-16T15:00:00.000Z"],
-    ["ev6", "deal", "deal_rejected", "user_colby", "deal_rejected", "Existing Runpod direct account.", "2026-09-13T15:00:00.000Z"],
-    ["ev7", "deal", "deal_brightline", "user_colby", "revenue_recorded", "bill_8f21 · $18,400.00", "2026-08-02T15:00:00.000Z"],
-    ["ev8", "deal", "deal_brightline", "user_colby", "refund_recorded", "refund_8f21 · $2,400.00", "2026-09-04T15:00:00.000Z"],
-    ["ev9", "partner", "org_lumen", "user_colby", "partner_created", "Created from an approved non-link referral application.", "2026-08-12T15:00:00.000Z"],
-    ["ev10", "partner", "org_northstar", "user_colby", "tier_changed", "Registered → Preferred. Certification was updated in a separate action.", "2026-08-01T15:00:00.000Z"],
+    ["ev1", "application", "app_harbor", "user_colby", "application_submitted", "Queued for qualification.", daysFromNow(-1)],
+    ["ev2", "application", "app_duplicate", "user_colby", "application_duplicate", "Matched existing partner Lumen Referral Co.", daysFromNow(-1)],
+    ["ev3", "application", "app_incomplete", null, "application_incomplete", "Missing use case and expected monthly referrals.", daysFromNow(-2)],
+    ["ev4", "deal", "deal_conflict", "user_lumen", "deal_submitted", "Customer domain matches an active protection held by Northstar Compute.", daysFromNow(-2)],
+    ["ev5", "deal", "deal_acme", "user_colby", "deal_approved", `Protection through ${dayFromNow(80)}.`, daysFromNow(-8)],
+    ["ev6", "deal", "deal_existing", "user_lumen", "deal_submitted", "Partner reports this may already be a Runpod customer.", daysFromNow(-1)],
+    ["ev7", "partner", "org_lumen", "user_colby", "partner_created", "Created from an approved referral application.", daysFromNow(-16)],
+    ["ev8", "partner", "org_northstar", "user_colby", "partner_created", "Created from an approved referral application.", daysFromNow(-38)],
   ];
   for (const [id, entityType, entityId, actor, action, note, created] of events) {
     insertEvent.run(id, entityType, entityId, actor, action, note, created);

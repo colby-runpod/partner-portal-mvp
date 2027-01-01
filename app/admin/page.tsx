@@ -1,8 +1,6 @@
 import Link from "next/link";
 import { getSessionUser } from "@/lib/auth";
 import { attentionItems, dashboard, listDeals, listApplications, recentEvents } from "@/lib/domain";
-import { STAGES } from "@/lib/types";
-import { label, money } from "@/lib/format";
 import { Badge, Timeline } from "@/components/ui";
 
 export const metadata = { title: "Home" };
@@ -15,7 +13,6 @@ export default async function OverviewPage() {
   const deals = listDeals().filter((deal) => deal.status === "in_review");
   const events = recentEvents(6);
   const attention = attentionItems();
-  const maxStage = Math.max(1, ...STAGES.map((stage) => stats.lifecycle[stage]));
   const waiting = [...applications.map((application) => ({
     key: application.id,
     href: `/admin/applications/${application.id}`,
@@ -26,9 +23,9 @@ export default async function OverviewPage() {
     key: deal.id,
     href: `/admin/deals/${deal.id}`,
     title: deal.customerName,
-    meta: `${deal.partnerName}${deal.conflict ? " · conflict" : ""}`,
+    meta: `${deal.partnerName}${deal.conflict ? " · conflict" : ""}${deal.existingCustomer === "yes" ? " · existing customer" : ""}`,
     status: deal.status,
-  }))].slice(0, 5);
+  }))].slice(0, 6);
 
   return (
     <>
@@ -67,7 +64,7 @@ export default async function OverviewPage() {
           <div className="card-head">
             <div>
               <h2>Recent history</h2>
-              <p>Latest changes across the program.</p>
+              <p>Latest changes across the evaluation records.</p>
             </div>
           </div>
           <Timeline events={events} />
@@ -75,61 +72,9 @@ export default async function OverviewPage() {
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Pipeline</h2>
-              <p>Sourced protection is separate from influenced value.</p>
+              <h2>Queue</h2>
+              <p>Open the application and deal queues from here.</p>
             </div>
-            <Link className="view-all" href="/admin/deals">View all</Link>
-          </div>
-          <Link className="item" href="/admin/deals?status=approved">
-            <span className="item-copy">
-              <span className="item-title">Sourced pipeline</span>
-              <span className="item-meta">Approved protection</span>
-            </span>
-            <b>{money(stats.sourcedPipelineCents)}</b>
-          </Link>
-          <Link className="item" href="/admin/deals">
-            <span className="item-copy">
-              <span className="item-title">Influenced pipeline</span>
-              <span className="item-meta">No commission</span>
-            </span>
-            <b>{money(stats.influencedPipelineCents)}</b>
-          </Link>
-          <Link className="item" href="/admin/outcomes">
-            <span className="item-copy">
-              <span className="item-title">Realized revenue</span>
-              <span className="item-meta">Recorded outcomes</span>
-            </span>
-            <b>{money(stats.realizedRevenueCents)}</b>
-          </Link>
-          <Link className="item" href="/admin/outcomes">
-            <span className="item-copy">
-              <span className="item-title">Commission to verify</span>
-              <span className="item-meta">Not a payout</span>
-            </span>
-            <b>{money(stats.commissionCents)}</b>
-          </Link>
-        </section>
-        <section className="card">
-          <div className="card-head">
-            <div>
-              <h2>Partners</h2>
-              <p>{stats.activePartners} active. Lifecycle is separate from tier.</p>
-            </div>
-            <Link className="view-all" href="/admin/partners">View all</Link>
-          </div>
-          <div className="bars" style={{ marginTop: 8 }}>
-            {STAGES.map((stage) => (
-              <div className="bar-row" key={stage}>
-                <span>{label(stage)}</span>
-                <div className="bar"><i style={{ width: `${(stats.lifecycle[stage] / maxStage) * 100}%` }} /></div>
-                <b>{stats.lifecycle[stage]}</b>
-              </div>
-            ))}
-          </div>
-          <div className="row" style={{ margin: "12px 0" }}>
-            {Object.entries(stats.tiers).map(([tier, count]) => (
-              <span key={tier} className="badge">{label(tier)} {count}</span>
-            ))}
           </div>
           <Link className="item" href="/admin/applications?status=in_review">
             <span className="item-copy">
@@ -137,6 +82,20 @@ export default async function OverviewPage() {
               <span className="item-meta">Not yet a partner</span>
             </span>
             <b>{stats.inReviewApplications}</b>
+          </Link>
+          <Link className="item" href="/admin/deals?status=in_review">
+            <span className="item-copy">
+              <span className="item-title">Deals in review</span>
+              <span className="item-meta">Includes the seeded conflict and existing-customer case</span>
+            </span>
+            <b>{deals.length}</b>
+          </Link>
+          <Link className="item" href="/admin/partners">
+            <span className="item-copy">
+              <span className="item-title">Active partners</span>
+              <span className="item-meta">Each partner sees only their organization</span>
+            </span>
+            <b>{stats.activePartners}</b>
           </Link>
         </section>
       </div>

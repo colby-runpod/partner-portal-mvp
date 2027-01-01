@@ -8,7 +8,7 @@ export function DealEditForm({ deal, lockIdentity, showHubspot }: { deal: Deal; 
       <h2>Update registration</h2>
       <p className="muted">
         {lockIdentity
-          ? "Domain and attribution stay fixed after approval. Other details can still be corrected. This does not rewrite commission already calculated."
+          ? "Domain and attribution stay fixed after approval. Other details can still be corrected."
           : "Saving re-checks the customer domain against open protection. It does not approve the deal."}
       </p>
       <form action={saveDealUpdate}>

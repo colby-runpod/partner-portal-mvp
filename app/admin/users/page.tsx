@@ -17,7 +17,7 @@ export default async function AdminUsersPage() {
       <div className="page-head">
         <div>
           <h1>Users</h1>
-          <p className="lede">Partnerships people sign in with email. No password is stored. An admin grants access. A reviewer works the queue and cannot change program rules or Partnerships roles.</p>
+          <p className="lede">Partnerships people sign in with email. No password is stored. An admin grants access. A reviewer works the queue.</p>
         </div>
       </div>
       <section className="card">

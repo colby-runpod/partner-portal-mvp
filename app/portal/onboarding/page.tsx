@@ -4,7 +4,6 @@ import { toggleTask } from "@/lib/actions";
 import { requirePartner } from "@/lib/auth";
 import { getPartner, listTasks } from "@/lib/domain";
 import { formatWhen, label } from "@/lib/format";
-import { PARTNER_TYPE_GUIDE } from "@/lib/onboarding";
 import { PageHeader } from "@/components/ui";
 
 export const metadata = { title: "Onboarding" };
@@ -18,35 +17,20 @@ export default async function OnboardingPage() {
   const done = required.filter((task) => task.completedAt).length;
   const nextId = required.find((task) => !task.completedAt)?.id;
   const sections = [...new Set(tasks.map((task) => task.section || "Checklist"))];
-  const typeName = PARTNER_TYPE_GUIDE.find((type) => type.matches.includes(partner.partnerType))?.title ?? label(partner.partnerType);
   const canUpdate = canCompleteOnboarding(user.role);
   return (
     <>
       <PageHeader
         kicker={partner.name}
         title="Onboarding"
-        lede="Learn the partner types, then finish the required steps. Completing them does not change your tier or certification. Partnerships moves the lifecycle when the gates are met."
+        lede="Finish the short checklist, then register a customer. Completing these steps does not change your standing. Opening a resource is not required."
       />
       <section className="card">
-        <h2>Partner types</h2>
+        <h2>Your path</h2>
         <p className="muted">
-          Qualification does not mean a signed or active partnership. Open the company record for the current status. Motions can overlap.
-          Your stored type is {typeName}. Your motion is {label(partner.motion)}.
+          Your stored type is {label(partner.partnerType)}. Your motion is {label(partner.motion)}.
+          This evaluation uses one referral path.
         </p>
-        <div className="type-grid">
-          {PARTNER_TYPE_GUIDE.map((type) => {
-            const current = type.matches.includes(partner.partnerType);
-            return (
-              <article key={type.id} className={current ? "type-card current" : "type-card"}>
-                <div className="card-head">
-                  <h3>{type.title}</h3>
-                  {current ? <span className="badge accent">Your type</span> : null}
-                </div>
-                <p>{type.body}</p>
-              </article>
-            );
-          })}
-        </div>
       </section>
       <section className="card">
         <div className="card-head">
@@ -79,6 +63,7 @@ export default async function OnboardingPage() {
             ))}
           </div>
         ))}
+        {!canUpdate ? <p className="muted">This account is read-only. A company admin or member marks a step done.</p> : null}
       </section>
     </>
   );

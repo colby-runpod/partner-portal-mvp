@@ -8,6 +8,7 @@ export const metadata = { title: "Applications" };
 const options = [
   { id: "all", label: "All" },
   { id: "in_review", label: "Needs review" },
+  { id: "needs_info", label: "Needs information" },
   { id: "incomplete", label: "Incomplete" },
   { id: "duplicate", label: "Duplicates" },
   { id: "deferred", label: "Deferred" },
@@ -27,9 +28,9 @@ export default async function ApplicationsPage({
   return (
     <>
       <PageHeader
-        kicker="ON-01"
+        kicker="Review"
         title="Partner applications"
-        lede="Complete non-link referrals enter review. Incomplete, duplicate, affiliate-link, and other motions are recorded without creating a second organization."
+        lede="Complete referral applications enter review. Incomplete or duplicate submissions are saved with a reason and do not create a partner."
         action={<Link className="button secondary" href="/apply">New application</Link>}
       />
       <Filters base="/admin/applications" current={status} options={options} />

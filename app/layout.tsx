@@ -4,10 +4,10 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "Runpod Partner Hub",
-    template: "%s · Runpod Partner Hub",
+    default: "Runpod Partner Evaluation",
+    template: "%s · Runpod Partner Evaluation",
   },
-  description: "MVP partner relationship system for Runpod non-link referrals.",
+  description: "Evaluation partner app for Runpod referral applications and deal registrations.",
   icons: {
     icon: "/brand/favicon.png",
     apple: "/brand/favicon.png",

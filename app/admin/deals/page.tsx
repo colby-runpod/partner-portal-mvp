@@ -30,9 +30,9 @@ export default async function DealsPage({
   return (
     <>
       <PageHeader
-        kicker="DP-01"
+        kicker="Review"
         title="Deal registration"
-        lede="Customer domain is the match key. One partner can hold protection. Sourced and influenced pipeline stay separate."
+        lede="Customer domain is the match key. One partner can hold protection. Conflicts and existing-customer cases stay in this queue."
       />
       <Filters base="/admin/deals" current={status} options={options} />
       {deals.length === 0 ? <section className="card"><p className="empty">No deals in this view.</p></section> : null}
