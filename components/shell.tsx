@@ -4,6 +4,7 @@ import { isPartner, ROLE_LABEL } from "@/lib/access";
 import type { SessionUser } from "@/lib/types";
 import { AccountMenu } from "./account-menu";
 import { Crumb } from "./crumb";
+import { EvalBanner } from "./eval-banner";
 import { RunpodLockup } from "./brand";
 import { NavLinks, type NavGroup } from "./nav-links";
 import { SideSearch } from "./side-search";
@@ -16,23 +17,7 @@ const adminNav: NavGroup[] = [
       { href: "/admin/applications", label: "Applications", icon: "inbox" },
       { href: "/admin/partners", label: "Partners", icon: "partners" },
       { href: "/admin/users", label: "Users", icon: "partners" },
-    ],
-  },
-  {
-    label: "Pipeline",
-    icon: "deals",
-    items: [
       { href: "/admin/deals", label: "Deals", icon: "deals" },
-      { href: "/admin/outcomes", label: "Outcomes", icon: "chart" },
-    ],
-  },
-  {
-    label: "Program",
-    icon: "sliders",
-    items: [
-      { href: "/admin/resources", label: "Resources", icon: "book" },
-      { href: "/admin/settings", label: "Settings", icon: "sliders" },
-      { href: "/admin/scope", label: "Scope", icon: "flag" },
     ],
   },
 ];
@@ -45,14 +30,7 @@ const portalNav: NavGroup[] = [
       { href: "/portal/users", label: "Users", icon: "partners" },
       { href: "/portal/deals", label: "Deals", icon: "deals" },
       { href: "/portal/onboarding", label: "Onboarding", icon: "check" },
-      { href: "/portal/outcomes", label: "Outcomes", icon: "chart" },
-      { href: "/portal/resources", label: "Resources", icon: "book" },
     ],
-  },
-  {
-    label: "Account",
-    icon: "sliders",
-    items: [{ href: "/portal/settings", label: "Settings", icon: "sliders" }],
   },
 ];
 
@@ -83,7 +61,7 @@ export function Shell({
               {attentionCount > 0 ? <i className="dot" /> : null}
             </Link>
           )}
-          <Link className="org-chip" href={partner ? "/portal/company" : "/admin/settings"}>
+          <Link className="org-chip" href={partner ? "/portal/company" : "/admin/partners"}>
             <span>Org</span>
             <b>{partner ? user.partnerOrgName ?? "Partner" : "Runpod"}</b>
             <svg viewBox="0 0 24 24" aria-hidden="true" className="nav-icon">
@@ -101,12 +79,12 @@ export function Shell({
         <aside className="aside">
           <SideSearch
             action={partner ? "/portal/search" : "/admin/search"}
-            label={partner ? "Search your deals and resources" : "Search partners, deals, applications"}
+            label={partner ? "Search your deals" : "Search partners, deals, applications"}
           />
           <NavLinks groups={partner ? portalNav : adminNav} />
         </aside>
         <div className="main">
-          <div className="banner">Synthetic records. Commission stays in verification. Payouts are off.</div>
+          <EvalBanner />
           <div className="content">{children}</div>
         </div>
       </div>

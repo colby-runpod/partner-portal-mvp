@@ -35,7 +35,7 @@ export default async function PortalHome() {
     : openTasks.length
       ? {
           title: openTasks[0].title,
-          body: `${openTasks.length} required onboarding step${openTasks.length === 1 ? "" : "s"} still open. Finishing them does not change your tier or certification.`,
+          body: `${openTasks.length} required onboarding step${openTasks.length === 1 ? "" : "s"} still open. Finishing them does not change your standing.`,
           href: "/portal/onboarding",
           action: "Continue",
         }
@@ -167,7 +167,7 @@ export default async function PortalHome() {
           <div className="card-head">
             <div>
               <h2>Updates</h2>
-              <p>Decisions, shared notes, and revenue for this organization.</p>
+              <p>Decisions and shared notes for this organization.</p>
             </div>
             <Link className="view-all" href="/portal/company">View all</Link>
           </div>

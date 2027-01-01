@@ -17,11 +17,11 @@ export const ROLE_LABEL: Record<Role, string> = {
 };
 
 export const ROLE_DETAIL: Record<Role, string> = {
-  partnerships_admin: "Program rules, staff access, and every review.",
-  partnerships_reviewer: "Applications, deals, outcomes, and partner records. Program rules and Partnerships access stay with an admin.",
-  partner_admin: "Users at the company, deal registration, onboarding, and outcomes.",
-  partner_member: "Deal registration, onboarding, and outcomes. Sign-in changes stay with a company admin.",
-  partner_viewer: "Read only. Deals, onboarding, outcomes, and resources stay visible. Registration and checklist updates stay with an admin or member.",
+  partnerships_admin: "Staff access and every review.",
+  partnerships_reviewer: "Applications, deals, and partner records. Partnerships access stays with an admin.",
+  partner_admin: "Users at the company, deal registration, and onboarding.",
+  partner_member: "Deal registration and onboarding. Sign-in changes stay with a company admin.",
+  partner_viewer: "Read only. Deals and onboarding stay visible. Registration and checklist updates stay with an admin or member.",
 };
 
 export function isRole(value: string): value is Role {

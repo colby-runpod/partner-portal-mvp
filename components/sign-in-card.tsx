@@ -12,8 +12,8 @@ export function SignInCard() {
       <div className="auth-mark">
         <RunpodMark size={42} />
       </div>
-      <h1>Sign into Runpod Partner Portal</h1>
-      <p className="signin-welcome">Welcome back! Please sign in to continue</p>
+      <h1>Sign into the partner evaluation</h1>
+      <p className="signin-welcome">Demo accounts only. Use an email from the list below.</p>
 
       <form action={signInWithProvider} className="oauth-stack">
         <button className="oauth" type="submit" name="provider" value="Google">
@@ -62,6 +62,11 @@ export function SignInCard() {
         <Link href="/apply">submit your partner application</Link>
         <br />
         Already applied? <Link href="/apply/status">check your application</Link>
+      </p>
+      <p className="demo-accounts">
+        Partnerships: colby@runpod.example<br />
+        Lumen admin: avery@lumen.example · viewer: devon@lumen.example<br />
+        Isolation partner: jordan@northstar.example
       </p>
     </section>
   );

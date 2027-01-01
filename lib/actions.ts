@@ -118,7 +118,7 @@ export async function submitApplication(formData: FormData) {
     duplicate: "Recorded as a duplicate. A second organization was not created.",
     deferred: "Recorded and parked. This motion is outside the initial non-link referral workflow.",
     coexistence_review:
-      "Recorded for PartnerStack coexistence review. Link-based affiliates are not enrolled here.",
+      "Recorded and not enrolled.",
   };
   const email = read(formData, "contactEmail").trim().toLowerCase();
   const params = new URLSearchParams({
@@ -128,22 +128,51 @@ export async function submitApplication(formData: FormData) {
   go(`/apply/status?${params.toString()}`, messages[result.data.status] ?? "Application recorded.");
 }
 
-export async function reviewApplication(formData: FormData) {
+async function reviewApplicationDecision(
+  formData: FormData,
+  decision: "approved" | "rejected" | "closed" | "needs_info",
+) {
   const actor = await requireAdmin();
   const id = read(formData, "id");
-  const decision = read(formData, "decision") as "approved" | "rejected" | "closed";
   const result = decideApplication(id, decision, read(formData, "reason"), actor);
   if (!result.ok) go(`/admin/applications/${id}`, result.error, "error");
+  if (decision === "needs_info") {
+    go(`/admin/applications/${id}`, "Asked for more information. The applicant can see the reason with their reference code.");
+  }
   if (result.data.partnerOrgId) {
     const next = nextQueueItem(`/admin/applications/${id}`);
     go(
       `/admin/partners/${result.data.partnerOrgId}`,
       next
-        ? `Application approved. Partner organization created. Next in the queue: ${next.title}.`
-        : "Application approved. Partner organization created.",
+        ? `Application accepted. Partner organization created. Sign-in email: check the partner record. Next in the queue: ${next.title}.`
+        : "Application accepted. Partner organization created.",
     );
   }
-  openNext(`/admin/applications/${id}`, decision === "rejected" ? "Application rejected." : "Application closed.");
+  openNext(`/admin/applications/${id}`, decision === "rejected" ? "Application declined." : "Application closed.");
+}
+
+export async function acceptApplication(formData: FormData) {
+  await reviewApplicationDecision(formData, "approved");
+}
+
+export async function requestApplicationInfo(formData: FormData) {
+  await reviewApplicationDecision(formData, "needs_info");
+}
+
+export async function declineApplication(formData: FormData) {
+  await reviewApplicationDecision(formData, "rejected");
+}
+
+export async function closeApplication(formData: FormData) {
+  await reviewApplicationDecision(formData, "closed");
+}
+
+export async function reviewApplication(formData: FormData) {
+  const decision = read(formData, "decision");
+  if (decision !== "approved" && decision !== "rejected" && decision !== "closed" && decision !== "needs_info") {
+    go(`/admin/applications/${read(formData, "id")}`, "Choose accept, more information, or decline.", "error");
+  }
+  await reviewApplicationDecision(formData, decision);
 }
 
 export async function moveLifecycle(formData: FormData) {
@@ -224,13 +253,28 @@ export async function createDeal(formData: FormData) {
   );
 }
 
-export async function reviewDeal(formData: FormData) {
+async function reviewDealDecision(formData: FormData, decision: "approved" | "rejected" | "lost") {
   const actor = await requireAdmin();
   const id = read(formData, "id");
-  const decision = read(formData, "decision") as "approved" | "rejected" | "lost";
   const result = decideDeal(id, decision, read(formData, "reason"), actor);
   if (!result.ok) go(`/admin/deals/${id}`, result.error, "error");
   openNext(`/admin/deals/${id}`, "Deal decision recorded.");
+}
+
+export async function approveDeal(formData: FormData) {
+  await reviewDealDecision(formData, "approved");
+}
+
+export async function declineDeal(formData: FormData) {
+  await reviewDealDecision(formData, "rejected");
+}
+
+export async function reviewDeal(formData: FormData) {
+  const decision = read(formData, "decision");
+  if (decision !== "approved" && decision !== "rejected" && decision !== "lost") {
+    go(`/admin/deals/${read(formData, "id")}`, "Choose approve or decline.", "error");
+  }
+  await reviewDealDecision(formData, decision);
 }
 
 function openNext(stay: string, done: string): never {

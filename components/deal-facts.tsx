@@ -16,7 +16,6 @@ export function DealFacts({ deal, partnerHref }: { deal: Deal; partnerHref?: str
       {partnerHref ? <><dt>Partner</dt><dd><Link href={partnerHref}>{deal.partnerName}</Link></dd></> : null}
       <dt>Owner</dt><dd>{deal.ownerName ?? "—"}</dd>
       <dt>Protection</dt><dd>{formatWhen(deal.protectionExpiresAt)}</dd>
-      <dt>HubSpot deal</dt><dd>{deal.hubspotDealId ?? "Not referenced · sync is off"}</dd>
       <dt>Submitted</dt><dd>{formatWhen(deal.submittedAt)}</dd>
       <dt>Decided</dt><dd>{formatWhen(deal.decidedAt)}</dd>
     </dl>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { EvalBanner } from "@/components/eval-banner";
 import { RunpodMark } from "@/components/brand";
 import { lookupApplication } from "@/lib/domain";
 import { formatWhen, label } from "@/lib/format";
@@ -8,10 +9,11 @@ export const metadata = { title: "Application status" };
 
 const nextStep: Record<string, string> = {
   in_review: "Partnerships is reviewing this application. A sign-in is created only after approval.",
+  needs_info: "Partnerships asked for more information. The reason is below. A sign-in is not created yet.",
   incomplete: "This was saved and not queued. Submit again with the missing fields.",
   duplicate: "A second organization was not created.",
-  deferred: "This motion is outside the initial non-link referral workflow.",
-  coexistence_review: "Link-based affiliates stay in PartnerStack. This record was not enrolled.",
+  deferred: "This motion is outside the referral evaluation path.",
+  coexistence_review: "This record was saved and was not enrolled.",
   approved: "You can sign in with the contact email. No password is stored.",
   rejected: "This application will not become a partner organization.",
   closed: "This application is closed.",
@@ -28,6 +30,7 @@ export default async function ApplicationStatusPage({
 
   return (
     <main className="login">
+      <EvalBanner />
       <section className="auth-card wide">
         <div className="auth-mark" style={{ justifyContent: "flex-start" }}>
           <RunpodMark size={32} />

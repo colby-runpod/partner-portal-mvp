@@ -14,9 +14,9 @@ export default async function PortalDealsPage() {
   return (
     <>
       <PageHeader
-        kicker="DP-01"
+        kicker="Referral"
         title="Your deals"
-        lede={`${rule.title}. ${rule.context}`}
+        lede={`${rule.title}. ${rule.protectionApplies ? `${rule.protectionDays} days of customer-domain protection after approval.` : "No domain protection."}`}
         action={canRegisterDeals(user.role) ? <Link className="button" href="/portal/deals/new">Register a deal</Link> : undefined}
       />
       {deals.length === 0 ? (

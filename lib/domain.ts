@@ -76,10 +76,10 @@ function commissionCents(amountCents: number, rateBps: number): number {
 
 export function getSettings(): ProgramSettings {
   const row = getDb().prepare("SELECT * FROM program_settings WHERE id = 1").get() as Row;
-  const reseller = listTypeRules().find((rule) => rule.typeId === "reseller");
+  const referral = listTypeRules().find((rule) => rule.typeId === "referral");
   return {
-    referralRateBps: reseller?.rateBps ?? num(row, "referral_rate_bps"),
-    protectionDays: reseller?.protectionDays ?? num(row, "protection_days"),
+    referralRateBps: referral?.rateBps ?? num(row, "referral_rate_bps"),
+    protectionDays: referral?.protectionDays ?? num(row, "protection_days"),
     payoutsEnabled: num(row, "payouts_enabled") === 1,
   };
 }
@@ -781,7 +781,7 @@ function classifyApplication(input: ApplicationInput, ignoreApplicationId?: stri
   const openApp = domain.includes(".")
     ? db.prepare(
       `SELECT id FROM applications
-       WHERE domain = ? AND id != ? AND status IN ('in_review', 'approved', 'coexistence_review', 'deferred')
+       WHERE domain = ? AND id != ? AND status IN ('in_review', 'needs_info', 'approved', 'coexistence_review', 'deferred')
        LIMIT 1`,
     ).get(domain, ignoreApplicationId ?? "") as Row | undefined
     : undefined;
@@ -803,7 +803,7 @@ function classifyApplication(input: ApplicationInput, ignoreApplicationId?: stri
     action = "application_duplicate";
   } else if (input.motion === "affiliate_link") {
     status = "coexistence_review";
-    reason = "Link-based affiliates stay in PartnerStack. This submission is recorded for coexistence review and is not enrolled.";
+    reason = "This submission was recorded and was not enrolled.";
     action = "application_coexistence";
   } else if (input.motion !== "non_link_referral") {
     status = "deferred";
@@ -905,7 +905,7 @@ export function updateApplication(id: string, input: ApplicationInput, actor: Se
 
 export function decideApplication(
   id: string,
-  decision: "approved" | "rejected" | "closed",
+  decision: "approved" | "rejected" | "closed" | "needs_info",
   reason: string,
   actor: SessionUser,
 ): Result<{ partnerOrgId?: string }> {
@@ -915,17 +915,32 @@ export function decideApplication(
     if (!["deferred", "coexistence_review", "incomplete", "duplicate"].includes(application.status)) {
       return { ok: false, error: "Only parked applications can be closed this way." };
     }
-  } else if (application.status !== "in_review") {
-    return { ok: false, error: "Only applications in review can be approved or rejected." };
+  } else if (application.status !== "in_review" && application.status !== "needs_info") {
+    return { ok: false, error: "Only applications in review can be approved, asked for more information, or declined." };
   }
-  if ((decision === "rejected" || decision === "closed") && !reason.trim()) {
+  if ((decision === "rejected" || decision === "closed" || decision === "needs_info") && !reason.trim()) {
     return { ok: false, error: "A reason is required." };
+  }
+  if (decision === "needs_info") {
+    getDb()
+      .prepare(
+        `UPDATE applications SET status = 'needs_info', decision_reason = ?, owner_user_id = ?, decided_at = NULL WHERE id = ?`,
+      )
+      .run(reason.trim(), actor.id, id);
+    addEvent({
+      entityType: "application",
+      entityId: id,
+      actorUserId: actor.id,
+      action: "application_needs_info",
+      note: reason.trim(),
+    });
+    return { ok: true, data: {} };
   }
   const db = getDb();
   const at = nowIso();
   if (decision === "approved") {
     if (application.motion !== "non_link_referral") {
-      return { ok: false, error: "Only non-link referral applications can create a partner in this MVP." };
+      return { ok: false, error: "Only referral applications can create a partner in this evaluation." };
     }
     const existingEmail = db.prepare("SELECT id FROM users WHERE email = ?").get(application.contactEmail) as
       | Row
@@ -964,7 +979,7 @@ export function decideApplication(
          SET status = 'approved', decision_reason = ?, owner_user_id = ?, agreement_status = 'sent',
              partner_org_id = ?, decided_at = ?
          WHERE id = ?`,
-      ).run(reason.trim() || "Qualified for the non-link referral motion.", actor.id, orgId, at, id);
+      ).run(reason.trim() || "Qualified for the referral path.", actor.id, orgId, at, id);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -975,14 +990,14 @@ export function decideApplication(
       entityId: id,
       actorUserId: actor.id,
       action: "application_approved",
-      note: reason.trim() || "Qualified for the non-link referral motion.",
+      note: reason.trim() || "Qualified for the referral path.",
     });
     addEvent({
       entityType: "partner",
       entityId: orgId,
       actorUserId: actor.id,
       action: "partner_created",
-      note: `Created from application ${application.companyName}. Tier Registered and certification None were set independently.`,
+      note: `Created from application ${application.companyName}. Sign-in is ready for the contact email.`,
     });
     return { ok: true, data: { partnerOrgId: orgId } };
   }
@@ -1418,7 +1433,7 @@ export function submitDeal(orgId: string, input: DealInput, actor: SessionUser):
     );
   const deal = getDeal(id);
   const context = [
-    attribution === "influenced" ? "Influenced. No referral commission if approved." : "Sourced.",
+    attribution === "influenced" ? "Influenced." : "Sourced.",
     alreadyCustomer === "yes" ? "Partner reports this may already be a Runpod customer." : "Partner reports this is not an existing Runpod customer.",
     input.note.trim(),
   ].filter(Boolean).join(" ");
@@ -2250,10 +2265,6 @@ const PARTNER_UPDATE_ACTIONS = [
   "deal_rejected",
   "deal_lost",
   "protection_expired",
-  "revenue_recorded",
-  "refund_recorded",
-  "commission_calculated",
-  "commission_reversed",
   "lifecycle_advanced",
   "lifecycle_override",
   "tier_changed",
@@ -2403,7 +2414,7 @@ function clip(value: string): string {
 
 export function nextQueueItem(skipHref: string): { href: string; title: string } | null {
   const applications = getDb()
-    .prepare("SELECT id, company_name FROM applications WHERE status = 'in_review' ORDER BY submitted_at ASC")
+    .prepare("SELECT id, company_name FROM applications WHERE status IN ('in_review', 'needs_info') ORDER BY submitted_at ASC")
     .all() as Row[];
   for (const row of applications) {
     const href = `/admin/applications/${str(row, "id")}`;
@@ -2547,21 +2558,6 @@ export function searchWorkspace(query: string, actor: SessionUser): SearchHit[] 
     });
   }
 
-  const resources = staff
-    ? listResources()
-    : visibleResources(getPartner(actor.partnerOrgId!)!);
-  for (const resource of resources) {
-    const haystack = `${resource.title} ${resource.summary}`.toLowerCase();
-    if (haystack.includes(term)) {
-      hits.push({
-        kind: "resource",
-        title: resource.title,
-        detail: resource.summary,
-        href: staff ? `/admin/resources/${resource.id}` : `/portal/resources/${resource.id}`,
-      });
-    }
-  }
-
   const notes = getDb()
     .prepare(
       `SELECT entity_type, entity_id, partner_org_id, visibility, body
@@ -2623,7 +2619,7 @@ export function updateTypeRule(
      SET rate_kind = ?, rate_bps = ?, protection_days = ?, protection_applies = ?, context = ?
      WHERE type_id = ?`,
   ).run(rateKind, rateBps, input.protectionDays, input.protectionApplies ? 1 : 0, context, typeId);
-  if (typeId === "reseller") {
+  if (typeId === "referral" || typeId === "reseller") {
     db.prepare("UPDATE program_settings SET referral_rate_bps = ?, protection_days = ? WHERE id = 1").run(
       rateBps,
       input.protectionDays,
@@ -2644,9 +2640,9 @@ export function updateProgramSettings(
   input: { referralRateBps: number; protectionDays: number },
   actor: SessionUser,
 ): Result {
-  const current = listTypeRules().find((rule) => rule.typeId === "reseller");
+  const current = listTypeRules().find((rule) => rule.typeId === "referral");
   return updateTypeRule(
-    "reseller",
+    "referral",
     {
       rateKind: "referral",
       rateBps: input.referralRateBps,

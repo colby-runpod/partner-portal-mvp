@@ -5,7 +5,6 @@ import {
   changeAgreement,
   changeCertification,
   changeHealth,
-  changeReferences,
   changeStatus,
   changeTier,
   deleteContact,
@@ -93,11 +92,9 @@ export default async function PartnerDetail({ params }: { params: Promise<{ id: 
             <h2>Record</h2>
             <dl className="kv">
               <dt>Agreement</dt><dd><Badge value={partner.agreementStatus} /></dd>
-              <dt>HubSpot company</dt><dd>{partner.hubspotCompanyId ?? "Not referenced"}</dd>
-              <dt>PartnerStack affiliate</dt><dd>{partner.partnerstackAffiliateId ?? "None · non-link referral"}</dd>
               <dt>Created</dt><dd>{formatWhen(partner.createdAt)}</dd>
             </dl>
-            <p className="muted">HubSpot IDs are manual cross-references. Sync is not connected. A blank PartnerStack ID means this partner is not in the link-based affiliate program.</p>
+            <p className="muted">Agreement status is a demo stub. This evaluation is not connected to a live agreement system.</p>
           </section>
           <section className="card">
             <h2>Onboarding checklist</h2>
@@ -274,21 +271,6 @@ export default async function PartnerDetail({ params }: { params: Promise<{ id: 
           </section>
           <Control title="Status" name="status" value={partner.status} options={PARTNER_STATUSES} action={changeStatus} id={partner.id} hint="Suspended and offboarded partners lose sign-in. History stays." />
           <Control title="Health" name="health" value={partner.health} options={HEALTH} action={changeHealth} id={partner.id} />
-          <section className="card">
-            <h2>External references</h2>
-            <form action={changeReferences}>
-              <input type="hidden" name="id" value={partner.id} />
-              <label className="field">
-                <span>HubSpot company ID</span>
-                <input name="hubspot" defaultValue={partner.hubspotCompanyId ?? ""} />
-              </label>
-              <label className="field">
-                <span>PartnerStack affiliate ID</span>
-                <input name="partnerstack" defaultValue={partner.partnerstackAffiliateId ?? ""} />
-              </label>
-              <button className="secondary" type="submit">Save references</button>
-            </form>
-          </section>
         </div>
       </div>
       <section className="card">
