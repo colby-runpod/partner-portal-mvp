@@ -35,7 +35,7 @@ export default async function PortalHome() {
     : openTasks.length
       ? {
           title: openTasks[0].title,
-          body: `${openTasks.length} required onboarding step${openTasks.length === 1 ? "" : "s"} still open. Finishing them does not change your tier or certification.`,
+          body: `${openTasks.length} required onboarding step${openTasks.length === 1 ? "" : "s"} still open. Finishing them does not change your standing.`,
           href: "/portal/onboarding",
           action: "Continue",
         }

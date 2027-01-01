@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { reviewApplication, saveApplicationUpdate } from "@/lib/actions";
+import { acceptApplication, closeApplication, declineApplication, requestApplicationInfo, saveApplicationUpdate } from "@/lib/actions";
 import { getApplication, listAdmins, listEvents } from "@/lib/domain";
 import { OwnerForm } from "@/components/owner-form";
 import { formatWhen, label } from "@/lib/format";
-import { MOTIONS, PARTNER_TYPES } from "@/lib/types";
 import { Badge, Callout, PageHeader, Timeline } from "@/components/ui";
 
 export const metadata = { title: "Application" };
@@ -70,26 +69,26 @@ export default async function ApplicationDetail({
         <section className="card">
           <h2>Decision</h2>
           {application.status === "in_review" || application.status === "needs_info" ? (
-            <form action={reviewApplication}>
+            <form>
               <input type="hidden" name="id" value={application.id} />
               <label className="field">
                 <span>Note</span>
                 <textarea name="reason" placeholder="Required to ask for more information or to decline" />
               </label>
               <div className="form-actions">
-                <button name="decision" value="approved" type="submit">Accept and create partner</button>
-                <button name="decision" value="needs_info" className="secondary" type="submit">Ask for more information</button>
-                <button name="decision" value="rejected" className="danger" type="submit">Decline</button>
+                <button formAction={acceptApplication} type="submit">Accept and create partner</button>
+                <button formAction={requestApplicationInfo} className="secondary" type="submit">Ask for more information</button>
+                <button formAction={declineApplication} className="danger" type="submit">Decline</button>
               </div>
             </form>
           ) : ["deferred", "coexistence_review", "incomplete", "duplicate"].includes(application.status) ? (
-            <form action={reviewApplication}>
+            <form>
               <input type="hidden" name="id" value={application.id} />
               <label className="field">
                 <span>Close-out reason</span>
                 <textarea name="reason" required />
               </label>
-              <button name="decision" value="closed" className="secondary" type="submit">Close without enrollment</button>
+              <button formAction={closeApplication} className="secondary" type="submit">Close without enrollment</button>
             </form>
           ) : (
             <p className="muted">This application already has a final status.</p>
@@ -112,18 +111,10 @@ export default async function ApplicationDetail({
                 <span>Expected referrals / month</span>
                 <input name="expectedMonthlyReferrals" defaultValue={application.expectedMonthlyReferrals ?? ""} required />
               </label>
-              <label className="field">
-                <span>Type</span>
-                <select name="partnerType" defaultValue={application.partnerType}>
-                  {PARTNER_TYPES.map((item) => <option key={item} value={item}>{label(item)}</option>)}
-                </select>
-              </label>
-              <label className="field">
-                <span>Motion</span>
-                <select name="motion" defaultValue={application.motion}>
-                  {MOTIONS.map((item) => <option key={item} value={item}>{label(item)}</option>)}
-                </select>
-              </label>
+              <input type="hidden" name="partnerType" value="referral" />
+              <input type="hidden" name="motion" value="non_link_referral" />
+              <label className="field"><span>Type</span><input value="Referral" readOnly /></label>
+              <label className="field"><span>Motion</span><input value="Referral" readOnly /></label>
               <label className="field wide"><span>Use case</span><textarea name="useCase" defaultValue={application.useCase} required /></label>
             </div>
             <button type="submit">Update and re-check</button>

@@ -18,7 +18,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     key: "terms",
     section: "Company",
     title: "Acknowledge demo terms",
-    detail: "This evaluation uses one referral path and a 90-day customer-domain protection window. There is no live commission rate.",
+    detail: "This evaluation uses one referral path and a 90-day customer-domain protection window.",
     required: true,
   },
   {
@@ -98,7 +98,7 @@ export const TYPE_RULE_DEFAULTS: TypeRuleDefault[] = [
     rateBps: 0,
     protectionDays: 90,
     protectionApplies: true,
-    context: "Demo referral path. Approval holds the customer domain for 90 days. This evaluation has no live commission rate.",
+    context: "Demo referral path. Approval holds the customer domain for 90 days.",
   },
   {
     id: "reseller",

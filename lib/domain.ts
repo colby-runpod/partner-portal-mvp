@@ -979,7 +979,7 @@ export function decideApplication(
          SET status = 'approved', decision_reason = ?, owner_user_id = ?, agreement_status = 'sent',
              partner_org_id = ?, decided_at = ?
          WHERE id = ?`,
-      ).run(reason.trim() || "Qualified for the non-link referral motion.", actor.id, orgId, at, id);
+      ).run(reason.trim() || "Qualified for the referral path.", actor.id, orgId, at, id);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -990,14 +990,14 @@ export function decideApplication(
       entityId: id,
       actorUserId: actor.id,
       action: "application_approved",
-      note: reason.trim() || "Qualified for the non-link referral motion.",
+      note: reason.trim() || "Qualified for the referral path.",
     });
     addEvent({
       entityType: "partner",
       entityId: orgId,
       actorUserId: actor.id,
       action: "partner_created",
-      note: `Created from application ${application.companyName}. Tier Registered and certification None were set independently.`,
+      note: `Created from application ${application.companyName}. Sign-in is ready for the contact email.`,
     });
     return { ok: true, data: { partnerOrgId: orgId } };
   }

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { reviewDeal } from "@/lib/actions";
+import { approveDeal, declineDeal } from "@/lib/actions";
 import { requireAdmin } from "@/lib/auth";
 import { getDeal, getPartner, listAdmins, listEvents, listNotes, ruleForPartnerType } from "@/lib/domain";
 import { OwnerForm } from "@/components/owner-form";
@@ -68,21 +68,21 @@ export default async function DealDetail({ params }: { params: Promise<{ id: str
           <h2>Decision</h2>
           <p className="muted">{rule.title}. {rule.context}</p>
           {canReview ? (
-            <form action={reviewDeal}>
+            <form>
               <input type="hidden" name="id" value={deal.id} />
               <label className="field">
                 <span>Reason</span>
-                <textarea name="reason" placeholder="Required for rejection or loss" />
+                <textarea name="reason" placeholder="Required to decline" />
               </label>
               {deal.conflict ? (
                 <p className="muted">Approval stays closed until the other partner’s protection ends.</p>
               ) : null}
               <div className="form-actions">
                 {deal.conflict ? null : (
-                  <button type="submit" name="decision" value="approved">{rule.protectionApplies ? `Approve for ${rule.protectionDays} days` : "Approve without domain protection"}</button>
+                  <button formAction={approveDeal} type="submit">{rule.protectionApplies ? `Approve for ${rule.protectionDays} days` : "Approve without domain protection"}</button>
                 )}
                 {deal.status !== "expired" ? (
-                  <button type="submit" name="decision" value="rejected" className="danger">Decline</button>
+                  <button formAction={declineDeal} type="submit" className="danger">Decline</button>
                 ) : null}
               </div>
             </form>

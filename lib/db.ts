@@ -7,7 +7,7 @@ import path from "node:path";
 type GlobalDb = { prmDb?: DatabaseSync; prmDbPath?: string };
 
 const globalForDb = globalThis as typeof globalThis & GlobalDb;
-const EVAL_SEED = "2027-01-01-eval";
+const EVAL_SEED = "2027-01-01-eval-3";
 
 export function dbFilePath(): string {
   return process.env.PRM_DB_PATH ?? path.join(process.cwd(), "data", "prm.db");
